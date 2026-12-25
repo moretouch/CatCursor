@@ -1,0 +1,277 @@
+#import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <dlfcn.h>
+#include <stdbool.h>
+#include <math.h>
+
+typedef struct Scene Scene;
+typedef struct {
+    const uint32_t *pixels;
+    uint32_t side;
+    float x, y, opacity;
+} CCLayer;
+extern Scene *cc_new(float, float, float, float);
+extern void cc_free(Scene *);
+extern void cc_input(Scene *, int, float, float, float);
+extern int cc_tick(Scene *, float, float, float, float, float, int, int, CCLayer *, CCLayer *);
+
+// As in the reference app, background cursor control is optional. Don't issue
+// unbalanced hide calls when the WindowServer property isn't available.
+static BOOL allowBackgroundCursor(void) {
+    int32_t (*connection)(void) = dlsym(RTLD_DEFAULT, "CGSMainConnectionID");
+    int32_t (*set)(int32_t, int32_t, CFStringRef, CFTypeRef) =
+        dlsym(RTLD_DEFAULT, "CGSSetConnectionProperty");
+    if (!connection || !set) return NO;
+    int32_t cid = connection();
+    return set(cid, cid, CFSTR("SetsCursorInBackground"), kCFBooleanTrue) == 0;
+}
+
+static NSPanel *overlay(int level) {
+    NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,24,24)
+        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+        backing:NSBackingStoreBuffered defer:NO];
+    panel.opaque = NO;
+    panel.backgroundColor = NSColor.clearColor;
+    panel.hasShadow = NO;
+    panel.hidesOnDeactivate = NO;
+    panel.ignoresMouseEvents = YES;
+    panel.animationBehavior = NSWindowAnimationBehaviorNone;
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+        NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary |
+        NSWindowCollectionBehaviorIgnoresCycle;
+    panel.level = CGWindowLevelForKey(kCGCursorWindowLevelKey) + level;
+    panel.contentView.layer = [CALayer layer];
+    panel.contentView.wantsLayer = YES;
+    return panel;
+}
+
+static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
+    if (!f.pixels) {
+        if (panel.visible) [panel orderOut:nil];
+        return;
+    }
+    CGFloat side = f.side / density;
+    NSRect rect = NSMakeRect(NSMinX(screen) + round(f.x*density)/density,
+        NSMaxY(screen) - round(f.y*density)/density - side, side, side);
+    CFDataRef data = CFDataCreate(NULL, (const UInt8 *)f.pixels, 4*f.side*f.side);
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
+    CGColorSpaceRef colors = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef image = CGImageCreate(f.side, f.side, 8, 32, 4*f.side, colors,
+        kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst, provider,
+        NULL, false, kCGRenderingIntentDefault);
+    [panel setFrame:rect display:NO];
+    panel.alphaValue = f.opacity;
+    panel.contentView.layer.contentsScale = density;
+    panel.contentView.layer.contents = (__bridge id)image;
+    CGImageRelease(image);
+    CGColorSpaceRelease(colors);
+    CGDataProviderRelease(provider);
+    CFRelease(data);
+    if (!panel.visible) [panel orderFrontRegardless];
+}
+
+@interface CCLaser : NSView
+@end
+@implementation CCLaser
+- (void)drawRect:(NSRect)dirty {
+    NSColor *red = [NSColor colorWithSRGBRed:1 green:0.045 blue:0.08 alpha:1];
+    NSGradient *glow = [[NSGradient alloc] initWithStartingColor:[red colorWithAlphaComponent:0.8]
+        endingColor:[red colorWithAlphaComponent:0]];
+    [glow drawInBezierPath:[NSBezierPath bezierPathWithOvalInRect:self.bounds]
+        relativeCenterPosition:NSZeroPoint];
+    for (NSNumber *n in @[@7, @8.5, @11]) {
+        [(n.doubleValue == 8.5 ? red : NSColor.whiteColor) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(self.bounds,n.doubleValue,n.doubleValue)] fill];
+    }
+}
+@end
+
+@interface CCApp : NSObject <NSApplicationDelegate> {
+    Scene *scene;
+    NSPanel *body, *ball, *dot;
+    NSStatusItem *status;
+    NSTimer *timer;
+    id globalMonitor, localMonitor;
+    NSRect screen;
+    CGFloat density, scale;
+    BOOL orange, paused, supported, hidden;
+    bool (*cursorVisible)(void);
+    double last, started, worst;
+    int frames;
+}
+@end
+
+@implementation CCApp
+- (void)reset {
+    if (hidden && CGDisplayShowCursor(CGMainDisplayID()) == kCGErrorSuccess) hidden = NO;
+    [body orderOut:nil];
+    [ball orderOut:nil];
+    [dot orderOut:nil];
+    cc_free(scene);
+    scene = NULL;
+    last = started = worst = frames = 0;
+}
+- (void)add:(NSMenu *)menu title:(NSString *)title tag:(NSInteger)tag checked:(BOOL)checked {
+    NSMenuItem *item = [menu addItemWithTitle:title action:@selector(selectItem:) keyEquivalent:@""];
+    item.tag = tag;
+    item.target = self;
+    item.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
+}
+- (void)menu {
+    NSMenu *menu = [NSMenu new];
+    [self add:menu title:(paused ? @"恢复猫猫光标" : @"暂停并恢复系统指针") tag:3 checked:NO];
+    if (!supported) [menu addItemWithTitle:@"此系统保留原指针" action:NULL keyEquivalent:@""];
+    [menu addItem:NSMenuItem.separatorItem];
+    [self add:menu title:@"黑猫" tag:1 checked:!orange];
+    [self add:menu title:@"橘猫" tag:2 checked:orange];
+    [menu addItem:NSMenuItem.separatorItem];
+    [self add:menu title:@"小" tag:55 checked:lround(scale*100)==55];
+    [self add:menu title:@"中" tag:78 checked:lround(scale*100)==78];
+    [self add:menu title:@"大" tag:116 checked:lround(scale*100)==116];
+    if (!paused) {
+        NSMenu *sub = [NSMenu new];
+        NSInteger tag = 200;
+        for (NSString *label in @[@"待机",@"走路",@"奔跑",@"坐下",@"加载",@"趴下",@"睡觉",@"睡醒",
+                @"左爪",@"右爪",@"双爪",@"转圈摔倒",@"呼噜转身",@"伸懒腰",@"喵叫",@"翻滚"]) {
+            [self add:sub title:label tag:tag++ checked:NO];
+        }
+        [menu addItemWithTitle:@"动作预览" action:NULL keyEquivalent:@""].submenu = sub;
+    }
+    [menu addItem:NSMenuItem.separatorItem];
+    [self add:menu title:@"退出猫猫光标" tag:4 checked:NO];
+    status.menu = menu;
+}
+- (NSPoint)local:(NSPoint)p {
+    return NSMakePoint(p.x - NSMinX(screen), NSMaxY(screen) - p.y);
+}
+- (void)tick:(NSTimer *)sender {
+    if (paused) return;
+    NSPoint p = NSEvent.mouseLocation;
+    NSScreen *current = nil;
+    for (NSScreen *candidate in NSScreen.screens) {
+        if (NSPointInRect(p,candidate.frame)) { current = candidate; break; }
+    }
+    if (!current) current = NSScreen.mainScreen;
+    if (!current) { [self reset]; return; }
+    BOOL left = (NSEvent.pressedMouseButtons & 1) != 0;
+    if (!scene || !NSEqualRects(screen,current.frame) || density != current.backingScaleFactor) {
+        [self reset];
+        screen = current.frame;
+        density = current.backingScaleFactor;
+        NSPoint start = [self local:p];
+        scene = cc_new(start.x,start.y,scale,density);
+        if (left) cc_input(scene,1,start.x,start.y,0);
+    }
+    NSPoint cursor = [self local:p];
+    double now = CACurrentMediaTime();
+    double dt = last ? now - last : 1./60.;
+    last = now;
+    CCLayer cat = {0}, yarn = {0};
+    int dragging = cc_tick(scene,cursor.x,cursor.y,NSWidth(screen),NSHeight(screen),dt,
+                           left,orange,&cat,&yarn);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    present(body,cat,screen,density);
+    present(ball,yarn,screen,density);
+    if (dragging) {
+        if (dot.visible) [dot orderOut:nil];
+    } else {
+        [dot setFrameOrigin:NSMakePoint(p.x-12,p.y-12)];
+        if (!dot.visible) [dot orderFrontRegardless];
+    }
+    [CATransaction commit];
+    if (hidden && cursorVisible && cursorVisible() && CGDisplayShowCursor(CGMainDisplayID())==kCGErrorSuccess)
+        hidden = NO;
+    if (supported && !hidden) {
+        hidden = CGDisplayHideCursor(CGMainDisplayID())==kCGErrorSuccess;
+        if (!hidden) { supported = NO; [self menu]; }
+    }
+    if (!started) started = now;
+    worst = MAX(worst,dt);
+    frames++;
+    if (now-started >= 3.) {
+        status.button.toolTip = [NSString stringWithFormat:@"猫猫光标 · %.1f FPS · 最长帧间隔 %.1f ms",
+            frames/(now-started),worst*1000.];
+        started = now; frames = 0; worst = 0;
+    }
+}
+- (void)selectItem:(NSMenuItem *)item {
+    NSInteger tag = item.tag;
+    if (tag == 4) { [NSApp terminate:nil]; return; }
+    if (tag >= 200) {
+        [self reset]; [self tick:nil];
+        if (scene) cc_input(scene,(int)tag,0,0,0);
+        return;
+    }
+    if (tag == 3) paused = !paused;
+    if (tag == 1 || tag == 2) orange = tag == 2;
+    if (tag == 55 || tag == 78 || tag == 116) scale = tag/100.;
+    [NSUserDefaults.standardUserDefaults setBool:orange forKey:@"orange"];
+    [NSUserDefaults.standardUserDefaults setDouble:scale forKey:@"scale"];
+    [self reset];
+    timer.fireDate = paused ? NSDate.distantFuture : NSDate.date;
+    status.button.toolTip = paused ? @"猫猫光标 · 已暂停" : @"猫猫光标";
+    [self menu];
+    if (!paused) [self tick:nil];
+}
+- (void)input:(NSEvent *)event {
+    if (!scene || paused) return;
+    NSPoint p = [self local:NSEvent.mouseLocation];
+    int action;
+    float delta = 0;
+    switch (event.type) {
+        case NSEventTypeLeftMouseDown: action = (event.modifierFlags & NSEventModifierFlagControl) ? 3 : 1; break;
+        case NSEventTypeLeftMouseUp: action = 2; break;
+        case NSEventTypeRightMouseDown: action = 3; break;
+        case NSEventTypeOtherMouseDown: action = 4; break;
+        case NSEventTypeScrollWheel: {
+            action = 5;
+            CGFloat dx = event.scrollingDeltaX, dy = -event.scrollingDeltaY;
+            delta = fabs(dx)>fabs(dy) ? dx : dy;
+            break;
+        }
+        default: return;
+    }
+    cc_input(scene,action,p.x,p.y,delta);
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    supported = allowBackgroundCursor();
+    cursorVisible = dlsym(RTLD_DEFAULT,"CGCursorIsVisible");
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    orange = [defaults boolForKey:@"orange"];
+    scale = [defaults doubleForKey:@"scale"];
+    if (scale != 0.55 && scale != 1.16) scale = 0.78;
+    body = overlay(-2); ball = overlay(-1); dot = overlay(0);
+    dot.contentView = [[CCLaser alloc] initWithFrame:NSMakeRect(0,0,24,24)];
+    status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    status.button.image = [NSImage imageWithSystemSymbolName:@"cat.fill" accessibilityDescription:@"猫猫光标"]
+        ?: [NSImage imageWithSystemSymbolName:@"pawprint.fill" accessibilityDescription:@"猫猫光标"];
+    [self menu];
+    NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp | NSEventMaskRightMouseDown |
+                       NSEventMaskOtherMouseDown | NSEventMaskScrollWheel;
+    __weak CCApp *weakSelf = self;
+    globalMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:mask handler:^(NSEvent *e){ [weakSelf input:e]; }];
+    localMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *e){
+        [weakSelf input:e]; return e;
+    }];
+    [self tick:nil];
+    timer = [NSTimer timerWithTimeInterval:1./120. target:self selector:@selector(tick:) userInfo:nil repeats:YES];
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+}
+- (void)applicationWillTerminate:(NSNotification *)note {
+    [timer invalidate];
+    if (localMonitor) [NSEvent removeMonitor:localMonitor];
+    if (globalMonitor) [NSEvent removeMonitor:globalMonitor];
+    [self reset];
+}
+@end
+
+void cc_run(void) {
+    @autoreleasepool {
+        NSApplication *app = NSApplication.sharedApplication;
+        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        __attribute__((objc_precise_lifetime)) CCApp *delegate = [CCApp new];
+        app.delegate = delegate;
+        [app run];
+    }
+}

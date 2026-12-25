@@ -1,0 +1,32 @@
+name: macOS Universal
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - uses: actions/checkout@v6
+      - name: Prepare Rust targets
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup override set stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Test animation and Retina rendering
+        run: cargo test --locked --release
+      - name: Build and verify Universal app
+        run: bash macos/package.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: CatCursor-macOS-universal
+          if-no-files-found: error
+          path: |
+            dist/CatCursor-macOS-universal.zip
+            dist/CatCursor-macOS-universal.zip.sha256
+            target/poses.png
