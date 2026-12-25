@@ -1,0 +1,397 @@
+use crate::{
+    render::COS,
+    rig::{
+        Clip::{self, *},
+        Pose,
+    },
+    yarn::*,
+};
+use glam::{vec2, vec3, Vec2};
+use std::collections::VecDeque;
+const REACH: f32 = 41.8;
+fn forward(a: f32) -> Vec2 {
+    vec2(a.sin(), a.cos())
+}
+fn wrap(a: f32) -> f32 {
+    a.sin().atan2(a.cos())
+}
+fn ease(t: f32) -> f32 {
+    let x = t.clamp(0., 1.);
+    x * x * (3. - 2. * x)
+}
+
+#[derive(Default)]
+struct Shake {
+    origin: Vec2,
+    prev: Vec2,
+    elapsed: f32,
+    strokes: VecDeque<(f32, f32)>,
+}
+impl Shake {
+    fn update(&mut self, p: Vec2, dt: f32) -> Option<Clip> {
+        self.elapsed += dt;
+        let d = self.prev - self.origin;
+        let delta = p - self.prev;
+        if self.elapsed > 0.55 || delta.length() > 250. {
+            *self = Self {
+                origin: p,
+                prev: p,
+                ..Self::default()
+            };
+            return None;
+        }
+        if d.length() > 7. && delta.dot(d) < -0.5 * delta.length() * d.length() {
+            self.strokes.push_front((d.length(), self.elapsed));
+            self.strokes.truncate(4);
+            self.elapsed = 0.;
+            self.origin = self.prev;
+            let mut dur = 0.;
+            let mut dist = 0.;
+            let mut shortest = f32::MAX;
+            let mut longest = 0f32;
+            let mut slowest = f32::MAX;
+            for (j, &(len, time)) in self.strokes.iter().enumerate() {
+                dur += time;
+                dist += len;
+                shortest = shortest.min(len);
+                longest = longest.max(len);
+                slowest = slowest.min(len / time);
+                let speed = dist / dur;
+                let hard = j == 3
+                    && dur < 1.
+                    && shortest >= 55.
+                    && speed >= 1100.
+                    && slowest >= 420.
+                    && shortest >= longest * 0.25;
+                let soft = j >= 2
+                    && dur >= 0.45
+                    && longest <= 200.
+                    && shortest >= longest * 0.3
+                    && (40.0..1100.).contains(&speed);
+                if hard || soft {
+                    *self = Self {
+                        origin: p,
+                        prev: p,
+                        ..Self::default()
+                    };
+                    return Some(if hard { Spin } else { Purr });
+                }
+            }
+        }
+        self.prev = p;
+        None
+    }
+}
+
+pub struct Cat {
+    pub pos: Vec2,
+    pub yaw: f32,
+    pub clip: Clip,
+    pub pose: Pose,
+    pub yarn: Option<Yarn>,
+    phase: f32,
+    rest: f32,
+    anchor: Vec2,
+    prev: Vec2,
+    velocity: Vec2,
+    grip: f32,
+    fade: Option<(Pose, f32, f32)>,
+    queue: VecDeque<Clip>,
+    shake: Shake,
+    cool: f32,
+    wheel: f32,
+    rate: f32,
+    cycles: f32,
+    quick: bool,
+    previewing: bool,
+    tail_sway: f32,
+}
+impl Cat {
+    pub fn new(cursor: Vec2) -> Self {
+        let yaw = -0.94;
+        Self {
+            pos: plane(cursor) - forward(yaw) * REACH,
+            yaw,
+            clip: Idle,
+            pose: Idle.pose(0.),
+            yarn: None,
+            phase: 0.,
+            rest: 0.,
+            anchor: cursor,
+            prev: cursor,
+            velocity: Vec2::ZERO,
+            grip: 0.,
+            fade: None,
+            queue: VecDeque::new(),
+            shake: Shake {
+                prev: cursor,
+                origin: cursor,
+                ..Shake::default()
+            },
+            cool: 0.,
+            wheel: 0.,
+            rate: 0.,
+            cycles: 0.,
+            quick: false,
+            previewing: false,
+            tail_sway: 0.,
+        }
+    }
+    pub fn preview(&mut self, clip: Clip) {
+        self.clip = clip;
+        self.phase = 0.;
+        self.previewing = true;
+    }
+    fn start(&mut self, next: Clip, blend: f32) {
+        self.previewing = false;
+        self.fade = Some((self.pose.clone(), 0., blend));
+        self.phase = if next == Lie { 0.32 } else { 0. };
+        self.clip = next;
+    }
+    pub fn held(&self) -> bool {
+        self.yarn.as_ref().is_some_and(|y| y.held)
+    }
+    pub fn drag(&mut self, cursor: Vec2) {
+        self.yarn = Some(Yarn::new(cursor));
+        self.queue.clear();
+        if self.clip != Spin {
+            self.start(Idle, 0.12)
+        }
+    }
+    pub fn release(&mut self) {
+        if let Some(y) = &mut self.yarn {
+            y.drop_ball()
+        }
+    }
+    pub fn press(&mut self, clip: Clip) {
+        if self.held() || self.clip == Spin {
+            return;
+        }
+        self.rest = 0.;
+        if matches!(self.clip, Left | Right | Both) {
+            if self.queue.len() < 3 {
+                self.queue.push_back(clip)
+            }
+        } else {
+            self.start(clip, 0.075)
+        }
+    }
+    pub fn scroll(&mut self, d: f32) {
+        if self.held() || matches!(self.clip, Spin | Left | Right | Both) || d == 0. {
+            return;
+        }
+        if self.clip != Roll {
+            self.start(Roll, 0.15);
+            self.cycles = 0.;
+        }
+        self.rest = 0.;
+        self.wheel = 0.16;
+        self.rate = d.signum() * (self.rate.abs() + d.abs() / 250.).clamp(1.15, 3.);
+    }
+    pub fn update(&mut self, cursor: Vec2, size: Vec2, dt: f32) {
+        if self.previewing {
+            self.phase += dt / self.clip.seconds();
+            if self.phase < 1. && cursor.distance(self.prev) < 6. {
+                self.pose = self.clip.pose(self.phase);
+                return;
+            }
+            self.start(Idle, 0.16);
+        }
+        let held = self.held();
+        let delta = cursor - self.prev;
+        self.prev = cursor;
+        self.velocity = self.velocity.lerp(delta / dt, 1. - (-dt / 0.05).exp());
+        self.cool -= dt;
+        self.rest += dt;
+        let moved = self.anchor.distance(cursor);
+        if moved > 5. || held {
+            self.rest = 0.;
+            self.anchor = cursor;
+        }
+        if !held && self.cool <= 0. && !matches!(self.clip, Spin | Purr) {
+            if let Some(action) = self.shake.update(cursor, dt) {
+                self.queue.clear();
+                self.start(action, 0.1);
+            }
+        }
+        let target = plane(cursor + vec2(0., if held { 17. * COS } else { 0. }));
+        let gap = target - self.pos;
+        let distance = gap.length();
+        let speed = self.velocity.length();
+        match self.clip {
+            Spin | Purr | Meow | Wake => {
+                self.rest = 0.;
+                let fast = self.clip == Wake && self.quick;
+                self.phase += dt / if fast { 0.78 } else { self.clip.seconds() };
+                if self.phase >= if fast { 0.34 } else { 1. }
+                    || self.clip == Purr && distance > 200.
+                {
+                    if matches!(self.clip, Spin | Purr) {
+                        self.cool = 1.2
+                    }
+                    self.start(Idle, 0.13)
+                }
+            }
+            Roll => {
+                self.rest = 0.;
+                self.wheel -= dt;
+                let rate = if self.wheel > 0. {
+                    self.rate
+                } else {
+                    3.3 * self.rate.signum()
+                };
+                let last = self.phase;
+                self.phase += rate * dt;
+                self.cycles += rate.abs() * dt;
+                if self.wheel <= 0.
+                    && self.cycles > 0.6
+                    && (last - 0.9).floor() != (self.phase - 0.9).floor()
+                {
+                    self.start(Idle, 0.26)
+                }
+                self.phase = self.phase.rem_euclid(1.);
+            }
+            Left | Right | Both => {
+                self.rest = 0.;
+                self.phase += dt / self.clip.seconds()
+                    * if !self.queue.is_empty() {
+                        1.7
+                    } else if self.phase > 0.4 {
+                        1.25
+                    } else {
+                        1.
+                    };
+                if self.phase >= 1. || self.phase > 0.5 && !self.queue.is_empty() {
+                    let next = self.queue.pop_front().unwrap_or(Idle);
+                    self.start(next, 0.08)
+                }
+            }
+            Sit | Lie | Sleep => {
+                self.phase += dt / self.clip.seconds();
+                if self.rest == 0. {
+                    self.quick = moved > 26. || speed > 260.;
+                    self.start(if self.clip == Sit { Idle } else { Wake }, 0.14)
+                } else if self.clip == Sit && self.rest > 2.2 {
+                    self.start(Lie, 0.12)
+                } else if self.clip == Lie && self.phase >= 1. {
+                    self.start(Sleep, 0.05)
+                }
+            }
+            _ => {
+                let run =
+                    distance > REACH + if self.clip == Run { 130. } else { 185. } || speed > 300.;
+                let walk = distance > REACH + 9. || speed > 20.;
+                let next = if run {
+                    Run
+                } else if walk {
+                    Walk
+                } else if self.rest > 1. {
+                    Sit
+                } else {
+                    Idle
+                };
+                if next != self.clip {
+                    self.start(next, if next == Sit { 0.34 } else { 0.12 })
+                }
+                let rate = match next {
+                    Walk => (speed / 40.).clamp(1., 3.5),
+                    Run => (speed / 100.).clamp(2., 4.6),
+                    _ => 1. / next.seconds(),
+                };
+                self.phase += dt * rate;
+            }
+        }
+        if !matches!(self.clip, Spin | Purr | Sleep | Lie | Wake | Sit | Roll) {
+            let aim = gap + plane(self.velocity).clamp_length_max(1200.) * 0.045;
+            let mut desired = aim.x.atan2(aim.y);
+            if self.rest > 0.5 && self.clip == Idle {
+                desired = if cursor.x > size.x - 55. { 0.94 } else { -0.94 };
+                if cursor.y < 75. {
+                    desired = desired.signum() * 2.55;
+                }
+            }
+            let turn = wrap(desired - self.yaw);
+            self.tail_sway += (turn.clamp(-1., 1.) - self.tail_sway) * (1. - (-dt / 0.10).exp());
+            self.yaw += (turn * (1. - (-dt * 21.).exp())).clamp(-17. * dt, 17. * dt);
+            let wanted = target - forward(self.yaw) * REACH;
+            let tau = if matches!(self.clip, Run | Walk) {
+                0.075
+            } else {
+                0.04
+            };
+            self.pos += (wanted - self.pos)
+                .clamp_length_max(12000. * dt / (1. - (-dt / tau).exp()))
+                * (1. - (-dt / tau).exp());
+        }
+        self.phase = self.phase.rem_euclid(1.);
+        let mut pose = self.clip.pose(self.phase);
+        if let Some((prev, time, dur)) = &mut self.fade {
+            *time += dt;
+            pose.blend(prev, 1. - ease(*time / *dur));
+            if time >= dur {
+                self.fade = None
+            }
+        }
+        let reach = self.pos + REACH * forward(self.yaw);
+        let offset = (target - reach).clamp_length_max(26.);
+        self.grip += ((if held && distance < REACH + 34. && self.clip != Spin {
+            1.
+        } else {
+            0.
+        }) - self.grip)
+            * (1. - (-dt / 0.075).exp());
+        if let Some(yarn) = &mut self.yarn {
+            if self.grip > 0.01 {
+                pose.blend(&Grip.pose((yarn.age / 2.8).fract()), self.grip);
+            }
+            let goal = target.lerp(reach + offset + forward(self.yaw) * 17. * 0.85, self.grip);
+            yarn.update(dt, goal, size);
+            if yarn.opacity() == 0 {
+                self.yarn = None
+            }
+        }
+        // Align the active paw with the actual click instead of the lagging body.
+        let hit = matches!(self.clip, Left | Right | Both);
+        if hit || self.grip > 0.01 {
+            let t = if hit {
+                ease((self.phase - 0.12) / 0.28) * ease((0.86 - self.phase) / 0.3)
+            } else {
+                self.grip
+            };
+            for foot in [14, 20] {
+                if foot == 14 && self.clip == Right || foot == 20 && self.clip == Left {
+                    continue;
+                }
+                let v = Vec2::from_angle(self.yaw).rotate(target - self.pos);
+                let p = pose.center(foot);
+                let adjust =
+                    vec2(v.x - if hit { p.x } else { 0. }, v.y - p.z).clamp_length_max(26.);
+                for k in foot - 4..=foot {
+                    pose.set(
+                        k,
+                        pose.center(k)
+                            + vec3(adjust.x, 0., adjust.y)
+                                * t
+                                * ((k + 5 - foot) as f32 / 4.).min(1.),
+                    );
+                }
+            }
+        }
+        if matches!(self.clip, Idle | Walk | Run) {
+            // The tip lags behind rapid changes of heading.
+            for k in 34..=45 {
+                let t = (k - 33) as f32 / 12.;
+                pose.set(
+                    k,
+                    pose.center(k) + vec3(14. * self.tail_sway * t * t, 0., 0.),
+                );
+            }
+            let look = gap + plane(self.velocity) * 0.12;
+            pose.look(
+                wrap(look.x.atan2(look.y) - self.yaw) * 1.4,
+                (distance / REACH - 1.).min(0.),
+            );
+        }
+        self.pose = pose;
+    }
+}
