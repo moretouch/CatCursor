@@ -44,6 +44,8 @@ fn build_appkit() {
     println!("cargo:rustc-link-lib=objc");
     for framework in [
         "AppKit",
+        "Carbon",
+        "ApplicationServices",
         "Foundation",
         "QuartzCore",
         "CoreGraphics",

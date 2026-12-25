@@ -3,6 +3,48 @@
 #import <dlfcn.h>
 #include <stdbool.h>
 #include <math.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
+
+// Runs on the Rust focus worker. AX coordinates start at the main display's top left.
+static CFTypeRef attribute(AXUIElementRef e, CFStringRef key) CF_RETURNS_RETAINED {
+    CFTypeRef result = NULL;
+    AXUIElementCopyAttributeValue(e,key,&result);
+    return result;
+}
+int cc_focus(float *bounds) {
+    @autoreleasepool {
+        BOOL secure = IsSecureEventInputEnabled();
+        AXUIElementRef system = AXUIElementCreateSystemWide();
+        AXUIElementRef field = (AXUIElementRef)attribute(system,kAXFocusedUIElementAttribute);
+        CFRelease(system);
+        if (!field) return secure ? 2 : 0;
+        CFTypeRef role = attribute(field,kAXRoleAttribute);
+        CFTypeRef sub = NULL;
+        AXError status = AXUIElementCopyAttributeValue(field,kAXSubroleAttribute,&sub);
+        BOOL known = status == kAXErrorSuccess || status == kAXErrorAttributeUnsupported || status == kAXErrorNoValue;
+        if (sub && CFEqual(sub,kAXSecureTextFieldSubrole)) secure = YES;
+        int kind = secure ? 2 : (role && known ? 1 : 0);
+        if (secure) {
+            AXValueRef p = (AXValueRef)attribute(field,kAXPositionAttribute);
+            AXValueRef s = (AXValueRef)attribute(field,kAXSizeAttribute);
+            CGPoint pt; CGSize size;
+            if (p && s && AXValueGetValue(p,kAXValueCGPointType,&pt) && AXValueGetValue(s,kAXValueCGSizeType,&size)) {
+                bounds[0]=pt.x; bounds[1]=pt.y; bounds[2]=pt.x+size.width; bounds[3]=pt.y+size.height;
+            }
+            if (p) CFRelease(p);
+            if (s) CFRelease(s);
+        }
+        if (role) CFRelease(role);
+        if (sub) CFRelease(sub);
+        CFRelease(field);
+        return kind;
+    }
+}
+
+bool cc_key_down(uint16_t code) {
+    return CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, code);
+}
 
 typedef struct Scene Scene;
 typedef struct {
@@ -87,6 +129,7 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
 @end
 
 @interface CCApp : NSObject <NSApplicationDelegate> {
+    BOOL showKeys;
     Scene *scene;
     NSPanel *body, *ball, *dot;
     NSStatusItem *status;
@@ -138,6 +181,7 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
         [menu addItemWithTitle:@"动作预览" action:NULL keyEquivalent:@""].submenu = sub;
     }
     [menu addItem:NSMenuItem.separatorItem];
+    [self add:menu title:@"按键气泡（会显示敏感按键）" tag:5 checked:showKeys];
     [self add:menu title:@"退出猫猫光标" tag:4 checked:NO];
     status.menu = menu;
 }
@@ -160,6 +204,7 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
         density = current.backingScaleFactor;
         NSPoint start = [self local:p];
         scene = cc_new(start.x,start.y,scale,density);
+        if (showKeys) cc_input(scene,6,NSMinX(screen),NSMaxY(NSScreen.screens.firstObject.frame)-NSMaxY(screen),0);
         if (left) cc_input(scene,1,start.x,start.y,0);
     }
     NSPoint cursor = [self local:p];
@@ -203,6 +248,12 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
         if (scene) cc_input(scene,(int)tag,0,0,0);
         return;
     }
+    if (tag == 5) {
+        if (!showKeys && !CGPreflightListenEventAccess() && !CGRequestListenEventAccess()) return;
+        if (!showKeys && !AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt:@YES})) return;
+        showKeys = !showKeys;
+        [NSUserDefaults.standardUserDefaults setBool:showKeys forKey:@"showKeys"];
+    }
     if (tag == 3) paused = !paused;
     if (tag == 1 || tag == 2) orange = tag == 2;
     if (tag == 55 || tag == 78 || tag == 116) scale = tag/100.;
@@ -239,6 +290,7 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
     cursorVisible = dlsym(RTLD_DEFAULT,"CGCursorIsVisible");
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     orange = [defaults boolForKey:@"orange"];
+    showKeys = [defaults boolForKey:@"showKeys"] && CGPreflightListenEventAccess() && AXIsProcessTrusted();
     scale = [defaults doubleForKey:@"scale"];
     if (scale != 0.55 && scale != 1.16) scale = 0.78;
     body = overlay(-2); ball = overlay(-1); dot = overlay(0);

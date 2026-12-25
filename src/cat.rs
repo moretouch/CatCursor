@@ -86,6 +86,7 @@ impl Shake {
 pub struct Cat {
     pub pos: Vec2,
     pub yaw: f32,
+    pub password: Option<(Vec2, Vec2)>,
     pub clip: Clip,
     pub pose: Pose,
     pub yarn: Option<Yarn>,
@@ -112,6 +113,7 @@ impl Cat {
         Self {
             pos: plane(cursor) - forward(yaw) * REACH,
             yaw,
+            password: None,
             clip: Idle,
             pose: Idle.pose(0.),
             yarn: None,
@@ -188,16 +190,62 @@ impl Cat {
         self.wheel = 0.16;
         self.rate = d.signum() * (self.rate.abs() + d.abs() / 250.).clamp(1.15, 3.);
     }
+    // Choose a point outside the field, staying on the current display. Use the
+    // cursor as the input location when the provider has no usable bounds.
+    fn retreat(&self, cursor: Vec2, size: Vec2) -> Option<(Vec2, f32)> {
+        let (mut a, mut b) = self.password?;
+        if a == b {
+            a = cursor;
+            b = cursor;
+        }
+        let center = (a + b) * 0.5;
+        let margin = vec2(65., 94.).min(size * 0.4);
+        let clamp = |p: Vec2| p.clamp(margin, size - margin);
+        let mut dest = clamp(cursor);
+        if cursor.distance(cursor.clamp(a, b)) < 110. {
+            let candidates = [
+                vec2(a.x - 145., cursor.y),
+                vec2(b.x + 145., cursor.y),
+                vec2(cursor.x, a.y - 120.),
+                vec2(cursor.x, b.y + 140.),
+            ];
+            let score = |p: Vec2| {
+                p.distance(cursor)
+                    + 4. * p.distance(clamp(p))
+                    + if p.y != cursor.y { 90. } else { 0. }
+            };
+            dest = clamp(
+                candidates
+                    .into_iter()
+                    .min_by(|a, b| score(*a).total_cmp(&score(*b)))
+                    .unwrap(),
+            );
+        }
+        let away = plane(dest - center);
+        Some((plane(dest), away.x.atan2(away.y)))
+    }
     pub fn update(&mut self, cursor: Vec2, size: Vec2, dt: f32) {
         if self.previewing {
             self.phase += dt / self.clip.seconds();
-            if self.phase < 1. && cursor.distance(self.prev) < 6. {
+            if self.password.is_none() && self.phase < 1. && cursor.distance(self.prev) < 6. {
                 self.pose = self.clip.pose(self.phase);
                 return;
             }
             self.start(Idle, 0.16);
         }
         let held = self.held();
+        let privacy = if held {
+            None
+        } else {
+            self.retreat(cursor, size)
+        };
+        if privacy.is_some() {
+            self.rest = 0.;
+            if !matches!(self.clip, Idle | Walk | Run) {
+                self.queue.clear();
+                self.start(Idle, 0.15);
+            }
+        }
         let delta = cursor - self.prev;
         self.prev = cursor;
         self.velocity = self.velocity.lerp(delta / dt, 1. - (-dt / 0.05).exp());
@@ -208,7 +256,7 @@ impl Cat {
             self.rest = 0.;
             self.anchor = cursor;
         }
-        if !held && self.cool <= 0. && !matches!(self.clip, Spin | Purr) {
+        if privacy.is_none() && !held && self.cool <= 0. && !matches!(self.clip, Spin | Purr) {
             if let Some(action) = self.shake.update(cursor, dt) {
                 self.queue.clear();
                 self.start(action, 0.1);
@@ -281,7 +329,13 @@ impl Cat {
                 let run =
                     distance > REACH + if self.clip == Run { 130. } else { 185. } || speed > 300.;
                 let walk = distance > REACH + 9. || speed > 20.;
-                let next = if run {
+                let next = if let Some((dest, _)) = privacy {
+                    if dest.distance(self.pos) > 2. {
+                        Walk
+                    } else {
+                        Idle
+                    }
+                } else if run {
                     Run
                 } else if walk {
                     Walk
@@ -310,6 +364,9 @@ impl Cat {
                     desired = desired.signum() * 2.55;
                 }
             }
+            if let Some((_, angle)) = privacy {
+                desired = angle;
+            }
             let turn = wrap(desired - self.yaw);
             self.tail_sway += (turn.clamp(-1., 1.) - self.tail_sway) * (1. - (-dt / 0.10).exp());
             self.yaw += (turn * (1. - (-dt * 21.).exp())).clamp(-17. * dt, 17. * dt);
@@ -319,9 +376,13 @@ impl Cat {
             } else {
                 0.04
             };
-            self.pos += (wanted - self.pos)
-                .clamp_length_max(12000. * dt / (1. - (-dt / tau).exp()))
-                * (1. - (-dt / tau).exp());
+            if let Some((dest, _)) = privacy {
+                self.pos += (dest - self.pos).clamp_length_max(360. * dt);
+            } else {
+                self.pos += (wanted - self.pos)
+                    .clamp_length_max(12000. * dt / (1. - (-dt / tau).exp()))
+                    * (1. - (-dt / tau).exp());
+            }
         }
         self.phase = self.phase.rem_euclid(1.);
         let mut pose = self.clip.pose(self.phase);
@@ -386,7 +447,11 @@ impl Cat {
                     pose.center(k) + vec3(14. * self.tail_sway * t * t, 0., 0.),
                 );
             }
-            let look = gap + plane(self.velocity) * 0.12;
+            let look = if privacy.is_some() {
+                forward(self.yaw)
+            } else {
+                gap + plane(self.velocity) * 0.12
+            };
             pose.look(
                 wrap(look.x.atan2(look.y) - self.yaw) * 1.4,
                 (distance / REACH - 1.).min(0.),

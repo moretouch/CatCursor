@@ -71,10 +71,14 @@ struct Options {
     orange: bool,
     size: i32,
     paused: bool,
+    keys: bool,
 }
 impl Options {
     fn load() -> Self {
         let text = std::fs::read_to_string(folder().join("preferences.txt")).unwrap_or_default();
+        Self::parse(&text)
+    }
+    fn parse(text: &str) -> Self {
         let mut lines = text.lines();
         let orange = lines.next() == Some("orange");
         let size = match lines.next() {
@@ -86,14 +90,16 @@ impl Options {
             orange,
             size,
             paused: false,
+            keys: lines.next() == Some("keys=on"),
         }
     }
-    fn save(&self) {
+    fn encode(&self) -> String {
         let coat = if self.orange { "orange" } else { "black" };
-        let _ = std::fs::write(
-            folder().join("preferences.txt"),
-            format!("{coat}\n{}", self.size),
-        );
+        let keys = if self.keys { "on" } else { "off" };
+        format!("{coat}\n{}\nkeys={keys}", self.size)
+    }
+    fn save(&self) {
+        let _ = std::fs::write(folder().join("preferences.txt"), self.encode());
     }
     unsafe fn menu(&self, hwnd: HWND) -> i32 {
         let menu = CreatePopupMenu();
@@ -148,6 +154,7 @@ impl Options {
             },
             false,
         );
+        item(5, "按键气泡（会显示敏感按键）", self.keys);
         item(4, "退出", false);
         let mut p = zeroed();
         GetCursorPos(&mut p);
@@ -225,6 +232,7 @@ fn point(p: POINT) -> Vec2 {
 }
 struct Scene {
     cat: Cat,
+    thought: Option<crate::thought::Tracker>,
     body: Layer,
     ball: Layer,
     origin: Vec2,
@@ -236,6 +244,7 @@ impl Scene {
     unsafe fn new(p: POINT, opt: &Options) -> Result<Self> {
         let (origin, extent, scale) = display(p, opt)?;
         Ok(Self {
+            thought: opt.keys.then(|| crate::thought::Tracker::new(origin)),
             cat: Cat::new((point(p) - origin) / scale),
             body: Layer::new(CLASS, 244., scale, 36.)?,
             ball: Layer::new(CLASS, 180., scale, 6.)?,
@@ -275,8 +284,17 @@ impl Scene {
             }
         }
         let cat = &mut self.cat;
+        cat.password = self.thought.as_mut().and_then(|t| t.tick(self.scale, dt));
         cat.update(cursor, self.extent / self.scale, dt);
-        self.body.surface.cat(&cat.pose, cat.yaw, opt.orange);
+        let head = self.body.surface.cat(&cat.pose, cat.yaw, opt.orange);
+        if let Some(t) = &self.thought {
+            t.draw(
+                &mut self.body.surface,
+                head,
+                screen(cat.pos),
+                self.extent / self.scale,
+            );
+        }
         self.body
             .present(self.origin + screen(cat.pos) * self.scale, 255, show)?;
         if let Some(y) = &cat.yarn {
@@ -305,6 +323,7 @@ unsafe fn display(p: POINT, opt: &Options) -> Result<(Vec2, Vec2, f32)> {
 }
 unsafe fn self_test() -> Result<()> {
     let mut opt = Options::load();
+    opt.keys = false;
     let mut p = POINT { x: 320, y: 300 };
     let mut scene = Scene::new(p, &opt)?;
     for (k, clip) in rig::CLIPS.iter().enumerate() {
@@ -394,6 +413,7 @@ unsafe fn run(test: bool) -> Result<()> {
                         1 | 2 => opt.orange = action == 2,
                         55 | 78 | 116 => opt.size = action,
                         3 => opt.paused = !opt.paused,
+                        5 => opt.keys = !opt.keys,
                         4 => return Ok(()),
                         200..=215 => preview = Some(rig::CLIPS[action as usize - 200]),
                         _ => {}
@@ -506,5 +526,16 @@ pub fn run_app() {
             }
             std::process::exit(1)
         }
+    }
+}
+#[test]
+fn preferences_preserve_bubble_toggle() {
+    let mut opt = Options::parse("orange\n116");
+    assert!(!opt.keys);
+    for enabled in [true, false] {
+        opt.keys = enabled;
+        let loaded = Options::parse(&opt.encode());
+        assert_eq!(loaded.keys, enabled);
+        assert!(loaded.orange && loaded.size == 116);
     }
 }

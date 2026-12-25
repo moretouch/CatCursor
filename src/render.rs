@@ -189,7 +189,7 @@ impl Surface {
             }
         }
     }
-    pub fn cat(&mut self, pose: &Pose, yaw: f32, orange: bool) {
+    pub fn cat(&mut self, pose: &Pose, yaw: f32, orange: bool) -> Vec2 {
         self.clear();
         let camera = Mat3::from_cols(Vec3::X, vec3(0., -COS, SIN), vec3(0., SIN, COS))
             * Mat3::from_rotation_y(yaw);
@@ -240,6 +240,7 @@ impl Surface {
         self.edges(orange);
         self.face(points[HEAD], camera * pose.axes(), f, orange);
         self.effects(&points, pose.fx(), yaw);
+        points[HEAD].truncate()
     }
     fn visible(&self, p: Vec3, part: u8) -> bool {
         let q = (self.origin + p.truncate() * self.scale).round();

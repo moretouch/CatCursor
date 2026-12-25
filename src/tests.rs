@@ -136,3 +136,17 @@ fn pose_interpolation_and_pixels() {
         }
     }
 }
+#[test]
+fn password_retreat_and_return() {
+    let mut cat = Cat::new(HOME);
+    cat.password = Some((HOME - vec2(95., 18.), HOME + vec2(95., 18.)));
+    hold(&mut cat, HOME, 10);
+    assert_eq!(cat.clip, Walk);
+    hold(&mut cat, HOME, 160);
+    let pos = crate::yarn::screen(cat.pos);
+    assert!(pos.distance(HOME) > 110.);
+    assert!(vec2(cat.yaw.sin(), cat.yaw.cos()).dot(crate::yarn::plane(pos - HOME)) > 0.);
+    cat.password = None;
+    hold(&mut cat, HOME, 90);
+    assert!(crate::yarn::screen(cat.pos).distance(HOME) < 55.);
+}

@@ -52,6 +52,7 @@ impl Layer {
 
 pub struct Scene {
     cat: Cat,
+    thought: Option<crate::thought::Tracker>,
     body: Layer,
     ball: Layer,
     scale: f32,
@@ -62,6 +63,7 @@ pub struct Scene {
 #[no_mangle]
 pub extern "C" fn cc_new(x: f32, y: f32, scale: f32, density: f32) -> *mut Scene {
     Box::into_raw(Box::new(Scene {
+        thought: None,
         cat: Cat::new(vec2(x, y) / scale),
         body: Layer::new(244., scale * density, 36.),
         ball: Layer::new(180., scale * density, 6.),
@@ -93,6 +95,7 @@ pub extern "C" fn cc_input(s: &mut Scene, action: i32, x: f32, y: f32, delta: f3
         3 => s.cat.press(Clip::Right),
         4 => s.cat.press(Clip::Both),
         5 => s.cat.scroll(delta),
+        6 => s.thought = Some(crate::thought::Tracker::new(vec2(x, y))),
         200..=215 => s.cat.preview(CLIPS[(action - 200) as usize]),
         _ => (),
     }
@@ -122,9 +125,18 @@ pub extern "C" fn cc_tick(
     } else if s.down.is_some_and(|p| p.distance(point) >= 3.) && !s.cat.held() {
         s.cat.drag(cursor);
     }
+    s.cat.password = s.thought.as_mut().and_then(|t| t.tick(s.scale, dt));
     s.cat
         .update(cursor, vec2(width, height) / s.scale, dt.clamp(0.001, 0.05));
-    s.body.surface.cat(&s.cat.pose, s.cat.yaw, orange != 0);
+    let head = s.body.surface.cat(&s.cat.pose, s.cat.yaw, orange != 0);
+    if let Some(t) = &s.thought {
+        t.draw(
+            &mut s.body.surface,
+            head,
+            screen(s.cat.pos),
+            vec2(width, height) / s.scale,
+        );
+    }
     *body = s.body.resolve(screen(s.cat.pos) * s.scale, s.density, 255);
     if let Some(yarn) = &s.cat.yarn {
         yarn.draw(&mut s.ball.surface);

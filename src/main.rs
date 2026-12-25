@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod cat;
+mod focus;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -8,6 +9,7 @@ mod render;
 mod rig;
 #[cfg(test)]
 mod tests;
+mod thought;
 #[cfg(windows)]
 mod windows;
 mod yarn;
