@@ -220,13 +220,11 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
                            left,coat,&cat,&yarn);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    present(body,cat,screen,density);
+    present(ball,yarn,screen,density);
     if (dragging) {
-        [body orderOut:nil];
-        [ball orderOut:nil];
         if (dot.visible) [dot orderOut:nil];
     } else {
-        present(body,cat,screen,density);
-        present(ball,yarn,screen,density);
         [dot setFrameOrigin:NSMakePoint(p.x-12,p.y-12)];
         if (!dot.visible) [dot orderFrontRegardless];
     }

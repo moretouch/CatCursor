@@ -140,22 +140,22 @@ pub extern "C" fn cc_tick(
         t.draw(
             &mut s.body.surface,
             head,
-            screen(s.cat.pos),
+            screen(s.cat.pos + s.cat.drag_offset()),
             vec2(width, height) / s.scale,
         );
     }
     let dragging = s.cat.held();
     *body = s.body.resolve(
-        screen(s.cat.pos) * s.scale,
+        screen(s.cat.pos + s.cat.drag_offset()) * s.scale,
         s.density,
-        if dragging { 0 } else { 255 },
+        s.cat.visual_opacity(255),
     );
     if let Some(yarn) = &s.cat.yarn {
         yarn.draw(&mut s.ball.surface);
         *ball = s.ball.resolve(
             screen(yarn.pos) * s.scale,
             s.density,
-            if dragging { 0 } else { yarn.opacity() },
+            s.cat.visual_opacity(yarn.opacity()),
         );
     } else {
         ball.pixels = std::ptr::null();

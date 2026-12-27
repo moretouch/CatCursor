@@ -298,24 +298,24 @@ impl Scene {
             t.draw(
                 &mut self.body.surface,
                 head,
-                screen(cat.pos),
+                screen(cat.pos + cat.drag_offset()),
                 self.extent / self.scale,
             );
         }
-        let dragging = cat.held();
-        if dragging {
-            self.body.hide();
-            self.ball.hide();
-        } else {
-            self.body
-                .present(self.origin + screen(cat.pos) * self.scale, 255, show)?;
-            if let Some(y) = &cat.yarn {
-                y.draw(&mut self.ball.surface);
-                self.ball
-                    .present(self.origin + screen(y.pos) * self.scale, y.opacity(), show)?;
-            } else if IsWindowVisible(self.ball.hwnd) != 0 {
-                self.ball.hide()
-            }
+        self.body.present(
+            self.origin + screen(cat.pos + cat.drag_offset()) * self.scale,
+            cat.visual_opacity(255),
+            show,
+        )?;
+        if let Some(y) = &cat.yarn {
+            y.draw(&mut self.ball.surface);
+            self.ball.present(
+                self.origin + screen(y.pos) * self.scale,
+                cat.visual_opacity(y.opacity()),
+                show,
+            )?;
+        } else if IsWindowVisible(self.ball.hwnd) != 0 {
+            self.ball.hide()
         }
         Ok(())
     }

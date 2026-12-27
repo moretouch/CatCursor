@@ -106,6 +106,7 @@ pub struct Cat {
     quick: bool,
     previewing: bool,
     tail_sway: f32,
+    drag_fade: f32,
 }
 impl Cat {
     pub fn new(cursor: Vec2) -> Self {
@@ -137,6 +138,7 @@ impl Cat {
             quick: false,
             previewing: false,
             tail_sway: 0.,
+            drag_fade: 0.,
         }
     }
     pub fn preview(&mut self, clip: Clip) {
@@ -160,6 +162,12 @@ impl Cat {
     }
     pub fn held(&self) -> bool {
         self.yarn.as_ref().is_some_and(|y| y.held)
+    }
+    pub fn drag_offset(&self) -> Vec2 {
+        -forward(self.yaw) * (30. * self.drag_fade)
+    }
+    pub fn visual_opacity(&self, opacity: u8) -> u8 {
+        (opacity as f32 * (1. - 0.5 * self.drag_fade)).round() as u8
     }
     pub fn drag(&mut self, cursor: Vec2) {
         self.yarn = Some(Yarn::new(cursor));
@@ -242,6 +250,9 @@ impl Cat {
             self.start(Idle, 0.16);
         }
         let held = self.held();
+        let target_fade = if held { 1. } else { 0. };
+        let rate = if held { 3.5 } else { 8. };
+        self.drag_fade += (target_fade - self.drag_fade) * (1. - (-dt * rate).exp());
         let privacy = if held {
             None
         } else {
