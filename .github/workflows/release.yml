@@ -4,6 +4,9 @@ on:
     tags: ['v*']
 permissions:
   contents: write
+env:
+  GH_REPO: ${{ github.repository }}
+  CATCURSOR_TAG: ${{ github.ref_name }}
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -30,7 +33,7 @@ jobs:
         run: cargo test --locked --release
       - name: Build Windows release
         run: cargo build --locked --release --target x86_64-pc-windows-msvc
-      - name: Package portable and installer builds
+      - name: Package portable build
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME
@@ -41,14 +44,24 @@ jobs:
           $portableZip = Join-Path $releaseDir "CatCursor-$version-Windows-x64.zip"
           Copy-Item -LiteralPath $exe -Destination $portableExe
           Compress-Archive -LiteralPath @($exe, (Join-Path $env:GITHUB_WORKSPACE 'LICENSE')) -DestinationPath $portableZip -Force
-          iscc.exe "/DAppVersion=$version" 'packaging\windows.iss'
-      - name: Upload Windows assets
+
+      - name: Upload Windows portable assets
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME
-          gh release upload $version "dist/CatCursor-$version-Windows-x64.exe" "dist/CatCursor-$version-Windows-x64.zip" "dist/CatCursor-$version-Windows-x64-安装版.exe" --clobber
+          gh release upload $version "dist/CatCursor-$version-Windows-x64.exe" "dist/CatCursor-$version-Windows-x64.zip" --clobber
+      - name: Build and upload Windows installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = $env:GITHUB_REF_NAME
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=$version" 'packaging\windows.iss'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          gh release upload $version "dist/CatCursor-$version-Windows-x64-安装版.exe" --clobber
 
   macos:
     needs: release

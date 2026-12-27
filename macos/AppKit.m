@@ -5,6 +5,16 @@
 #include <math.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
+#import <ServiceManagement/ServiceManagement.h>
+
+extern bool cc_updates(bool, void (*)(const char *, bool, bool));
+static NSString *updateLabel;
+static BOOL installing, hasUpdate;
+static void setUpdateLabel(const char *text, bool busy, bool available) {
+    hasUpdate = available;
+    updateLabel = [NSString stringWithUTF8String:text];
+    installing = busy;
+}
 
 // Runs on the Rust focus worker. AX coordinates start at the main display's top left.
 static CFTypeRef attribute(AXUIElementRef e, CFStringRef key) CF_RETURNS_RETAINED {
@@ -128,7 +138,7 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
 }
 @end
 
-@interface CCApp : NSObject <NSApplicationDelegate> {
+@interface CCApp : NSObject <NSApplicationDelegate, NSMenuDelegate> {
     BOOL showKeys;
     Scene *scene;
     NSPanel *body, *ball, *dot;
@@ -161,6 +171,11 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
     item.target = self;
     item.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
 }
+- (void)menuWillOpen:(NSMenu *)menu {
+    [menu itemWithTag:6].state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu itemWithTag:7].title = updateLabel ?: @"检查更新";
+    [menu itemWithTag:4].hidden = installing;
+}
 - (void)menu {
     NSMenu *menu = [NSMenu new];
     [self add:menu title:(paused ? @"恢复猫猫光标" : @"暂停并恢复系统指针") tag:3 checked:NO];
@@ -186,7 +201,10 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
     }
     [menu addItem:NSMenuItem.separatorItem];
     [self add:menu title:@"按键气泡（会显示敏感按键）" tag:5 checked:showKeys];
+    [self add:menu title:@"开机启动" tag:6 checked:NO];
+    [self add:menu title:@"检查更新" tag:7 checked:NO];
     [self add:menu title:@"退出猫猫光标" tag:4 checked:NO];
+    menu.delegate = self;
     status.menu = menu;
 }
 - (NSPoint)local:(NSPoint)p {
@@ -242,13 +260,26 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
     worst = MAX(worst,dt);
     frames++;
     if (now-started >= 3.) {
-        status.button.toolTip = [NSString stringWithFormat:@"猫猫光标 · %.1f FPS · 最长帧间隔 %.1f ms",
+        status.button.toolTip = [NSString stringWithFormat:@"猫猫光标%@ · %.1f FPS · 最长帧间隔 %.1f ms", hasUpdate ? @" · 有新版本" : @"",
             frames/(now-started),worst*1000.];
         started = now; frames = 0; worst = 0;
     }
 }
 - (void)selectItem:(NSMenuItem *)item {
     NSInteger tag = item.tag;
+    if (tag == 7) { if (cc_updates(true, setUpdateLabel)) [NSApp terminate:nil]; return; }
+    if (tag == 6) {
+        SMAppService *service = SMAppService.mainAppService;
+        if (service.status == SMAppServiceStatusRequiresApproval) {
+            [SMAppService openSystemSettingsLoginItems];
+            return;
+        }
+        NSError *error = nil;
+        BOOL ok = service.status == SMAppServiceStatusEnabled ? [service unregisterAndReturnError:&error] : [service registerAndReturnError:&error];
+        if (!ok && error) [[NSAlert alertWithError:error] runModal];
+        else if (service.status == SMAppServiceStatusRequiresApproval) [SMAppService openSystemSettingsLoginItems];
+        return;
+    }
     if (tag == 4) { [NSApp terminate:nil]; return; }
     if (tag >= 200) {
         [self reset]; [self tick:nil];
@@ -293,6 +324,10 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
     cc_input(scene,action,p.x,p.y,delta);
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
+    cc_updates(false, setUpdateLabel);
+    [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *t) {
+        if (cc_updates(false, setUpdateLabel)) [NSApp terminate:nil];
+    }];
     supported = allowBackgroundCursor();
     cursorVisible = dlsym(RTLD_DEFAULT,"CGCursorIsVisible");
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;

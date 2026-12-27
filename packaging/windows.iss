@@ -1,4 +1,4 @@
-#ifndef AppVersion
+﻿#ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
 
@@ -22,8 +22,10 @@ ArchitecturesInstallIn64BitMode=x64
 Compression=lzma2
 SolidCompression=yes
 
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseSimplified.isl")
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加选项："; Flags: unchecked
@@ -37,3 +39,13 @@ Name: "{autodesktop}\猫猫光标"; Filename: "{app}\CatCursor.exe"; Tasks: desk
 
 [Run]
 Filename: "{app}\CatCursor.exe"; Description: "启动猫猫光标"; Flags: postinstall nowait skipifsilent
+
+[Code]
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  Command: String;
+begin
+  if (Step = usUninstall) and RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'CatCursor', Command) then
+    if CompareText(Command, '"' + ExpandConstant('{app}\CatCursor.exe') + '"') = 0 then
+      RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'CatCursor');
+end;

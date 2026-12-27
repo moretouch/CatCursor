@@ -68,6 +68,46 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
 fn folder() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("CatCursor")
 }
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+fn startup(toggle: bool) -> std::io::Result<bool> {
+    use winreg::{enums::*, RegKey};
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    let key = if toggle {
+        user.create_subkey(RUN_KEY)?.0
+    } else {
+        user.open_subkey(RUN_KEY)?
+    };
+    let command = format!("\"{}\"", std::env::current_exe()?.display());
+    let enabled = key
+        .get_value::<String, _>("CatCursor")
+        .is_ok_and(|s| s == command);
+    if toggle {
+        if enabled {
+            key.delete_value("CatCursor")?;
+        } else {
+            key.set_value("CatCursor", &command)?;
+        }
+    }
+    Ok(enabled ^ toggle)
+}
+// The old instance owns the single-instance mutex until it exits.
+unsafe fn after_update(pid: u32) {
+    use windows_sys::Win32::System::Threading::*;
+    let parent = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+    if !parent.is_null() {
+        WaitForSingleObject(parent, INFINITE);
+        CloseHandle(parent);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let old = exe.with_extension(format!("exe.{pid}.old"));
+        for _ in 0..20 {
+            if !old.exists() || std::fs::remove_file(&old).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
 struct Options {
     coat: Coat,
     size: i32,
@@ -107,7 +147,7 @@ impl Options {
     fn save(&self) {
         let _ = std::fs::write(folder().join("preferences.txt"), self.encode());
     }
-    unsafe fn menu(&self, hwnd: HWND) -> i32 {
+    unsafe fn menu(&self, hwnd: HWND, updates: &crate::update::Updates) -> i32 {
         let menu = CreatePopupMenu();
         let item = |id, label: &str, checked| {
             AppendMenuW(
@@ -162,7 +202,11 @@ impl Options {
             false,
         );
         item(5, "按键气泡（会显示敏感按键）", self.keys);
-        item(4, "退出", false);
+        item(6, "开机启动", startup(false).unwrap_or(false));
+        item(7, &updates.label, false);
+        if !updates.installing() {
+            item(4, "退出", false);
+        }
         let mut p = zeroed();
         GetCursorPos(&mut p);
         SetForegroundWindow(hwnd);
@@ -397,6 +441,7 @@ unsafe fn run(test: bool) -> Result<()> {
     TASKBAR.with(|_| ());
     let mut tray = Tray::new()?;
     let mut guard = Guard::new()?;
+    let mut updates = crate::update::Updates::default();
     let mut opt = Options::load();
     let mut scene: Option<Scene> = None;
     let mut preview = None;
@@ -407,6 +452,9 @@ unsafe fn run(test: bool) -> Result<()> {
 
     let mut next = last;
     loop {
+        if updates.poll() {
+            return Ok(());
+        }
         let mut msg: MSG = zeroed();
         while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
             if msg.message == WM_QUIT {
@@ -417,7 +465,7 @@ unsafe fn run(test: bool) -> Result<()> {
             }
             if msg.message == COMMAND {
                 let action = match msg.lParam as u32 {
-                    WM_RBUTTONUP => opt.menu(tray.0.hWnd),
+                    WM_RBUTTONUP => opt.menu(tray.0.hWnd, &updates),
                     WM_LBUTTONDBLCLK => 3,
                     _ => 0,
                 };
@@ -427,6 +475,21 @@ unsafe fn run(test: bool) -> Result<()> {
                         55 | 78 | 116 => opt.size = action,
                         3 => opt.paused = !opt.paused,
                         5 => opt.keys = !opt.keys,
+                        6 => {
+                            if let Err(e) = startup(true) {
+                                MessageBoxW(
+                                    tray.0.hWnd,
+                                    wide(&format!("无法更改开机启动：{e}")).as_ptr(),
+                                    wide("猫猫光标").as_ptr(),
+                                    MB_ICONERROR,
+                                );
+                            }
+                            continue;
+                        }
+                        7 => {
+                            updates.click();
+                            continue;
+                        }
                         4 => return Ok(()),
                         200..=215 => preview = Some(rig::CLIPS[action as usize - 200]),
                         _ => {}
@@ -491,7 +554,12 @@ unsafe fn run(test: bool) -> Result<()> {
                 if secs >= 3. {
                     tray.tip(
                         &format!(
-                            "猫猫光标 · {:.1} FPS · 最长帧间隔 {:.1} ms",
+                            "猫猫光标{} · {:.1} FPS · 最长帧间隔 {:.1} ms",
+                            if updates.available() {
+                                " · 有新版本"
+                            } else {
+                                ""
+                            },
                             frames as f32 / secs,
                             worst * 1000.
                         ),
@@ -515,6 +583,11 @@ pub fn run_app() {
     let mode = args.next();
     unsafe {
         match mode.as_deref() {
+            Some("--after-update") => {
+                if let Some(pid) = args.next().and_then(|s| s.parse().ok()) {
+                    after_update(pid)
+                }
+            }
             Some("--restore") => std::process::exit((!restore()) as i32),
             Some("--guard") => std::process::exit(
                 (!args

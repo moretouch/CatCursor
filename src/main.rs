@@ -11,6 +11,7 @@ mod rig;
 #[cfg(test)]
 mod tests;
 mod thought;
+mod update;
 #[cfg(windows)]
 mod windows;
 mod yarn;

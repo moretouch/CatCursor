@@ -43,6 +43,7 @@ fn build_appkit() {
     println!("cargo:rustc-link-arg={}", object.display());
     println!("cargo:rustc-link-lib=objc");
     for framework in [
+        "ServiceManagement",
         "AppKit",
         "Carbon",
         "ApplicationServices",

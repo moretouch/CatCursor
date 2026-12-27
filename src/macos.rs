@@ -206,3 +206,26 @@ mod tests {
         }
     }
 }
+
+// AppKit calls this only on its main thread. The label is copied before returning.
+thread_local! {
+    static UPDATES: std::cell::RefCell<crate::update::Updates> = Default::default();
+}
+#[no_mangle]
+pub extern "C" fn cc_updates(
+    click: bool,
+    display: extern "C" fn(*const std::ffi::c_char, bool, bool),
+) -> bool {
+    UPDATES.with_borrow_mut(|updates| {
+        if click {
+            updates.click();
+        }
+        if updates.poll() {
+            return true;
+        }
+        if let Ok(text) = std::ffi::CString::new(updates.label.as_str()) {
+            display(text.as_ptr(), updates.installing(), updates.available());
+        }
+        false
+    })
+}
