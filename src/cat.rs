@@ -297,9 +297,7 @@ impl Cat {
                 self.rest = 0.;
                 let fast = self.clip == Wake && self.quick;
                 self.phase += dt / if fast { 0.78 } else { self.clip.seconds() };
-                if self.phase >= if fast { 0.34 } else { 1. }
-                    || self.clip == Purr && distance > 200.
-                {
+                if self.phase >= 1. || self.clip == Purr && distance > 200. {
                     if matches!(self.clip, Spin | Purr) {
                         self.cool = 1.2
                     }
@@ -343,7 +341,7 @@ impl Cat {
             Sit | Lie | Sleep => {
                 self.phase += dt / self.clip.seconds();
                 if self.rest == 0. {
-                    self.quick = moved > 26. || speed > 260.;
+                    self.quick = speed > 260.;
                     self.start(if self.clip == Sit { Idle } else { Wake }, 0.14)
                 } else if self.clip == Sit && self.rest > 2.2 {
                     self.start(Lie, 0.12)
