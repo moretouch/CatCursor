@@ -1,5 +1,6 @@
 use crate::{
     cat::Cat,
+    coat::{Coat, COATS},
     native::*,
     rig::{self, Clip::*},
     yarn::screen,
@@ -68,7 +69,7 @@ fn folder() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("CatCursor")
 }
 struct Options {
-    orange: bool,
+    coat: Coat,
     size: i32,
     paused: bool,
     keys: bool,
@@ -80,21 +81,26 @@ impl Options {
     }
     fn parse(text: &str) -> Self {
         let mut lines = text.lines();
-        let orange = lines.next() == Some("orange");
+        let key = lines.next();
+        let coat = COATS
+            .iter()
+            .copied()
+            .find(|c| Some(c.key()) == key)
+            .unwrap_or(Coat::Black);
         let size = match lines.next() {
             Some("55") => 55,
             Some("116") => 116,
             _ => 78,
         };
         Self {
-            orange,
+            coat,
             size,
             paused: false,
             keys: lines.next() == Some("keys=on"),
         }
     }
     fn encode(&self) -> String {
-        let coat = if self.orange { "orange" } else { "black" };
+        let coat = self.coat.key();
         let keys = if self.keys { "on" } else { "off" };
         format!("{coat}\n{}\nkeys={keys}", self.size)
     }
@@ -111,8 +117,9 @@ impl Options {
                 wide(label).as_ptr(),
             );
         };
-        item(1, "黑猫", !self.orange);
-        item(2, "橘猫", self.orange);
+        for (i, coat) in COATS.iter().enumerate() {
+            item(100 + i, coat.label(), self.coat == *coat);
+        }
         if !self.paused {
             let clips = CreatePopupMenu();
             for (i, label) in [
@@ -286,7 +293,7 @@ impl Scene {
         let cat = &mut self.cat;
         cat.password = self.thought.as_mut().and_then(|t| t.tick(self.scale, dt));
         cat.update(cursor, self.extent / self.scale, dt);
-        let head = self.body.surface.cat(&cat.pose, cat.yaw, opt.orange);
+        let head = self.body.surface.cat(&cat.pose, cat.yaw, opt.coat);
         if let Some(t) = &self.thought {
             t.draw(
                 &mut self.body.surface,
@@ -295,14 +302,20 @@ impl Scene {
                 self.extent / self.scale,
             );
         }
-        self.body
-            .present(self.origin + screen(cat.pos) * self.scale, 255, show)?;
-        if let Some(y) = &cat.yarn {
-            y.draw(&mut self.ball.surface);
-            self.ball
-                .present(self.origin + screen(y.pos) * self.scale, y.opacity(), show)?;
-        } else if IsWindowVisible(self.ball.hwnd) != 0 {
-            self.ball.hide()
+        let dragging = cat.held();
+        if dragging {
+            self.body.hide();
+            self.ball.hide();
+        } else {
+            self.body
+                .present(self.origin + screen(cat.pos) * self.scale, 255, show)?;
+            if let Some(y) = &cat.yarn {
+                y.draw(&mut self.ball.surface);
+                self.ball
+                    .present(self.origin + screen(y.pos) * self.scale, y.opacity(), show)?;
+            } else if IsWindowVisible(self.ball.hwnd) != 0 {
+                self.ball.hide()
+            }
         }
         Ok(())
     }
@@ -327,9 +340,9 @@ unsafe fn self_test() -> Result<()> {
     let mut p = POINT { x: 320, y: 300 };
     let mut scene = Scene::new(p, &opt)?;
     for (k, clip) in rig::CLIPS.iter().enumerate() {
-        opt.orange = k % 2 == 0;
+        opt.coat = COATS[k % COATS.len()];
         for t in [0., 0.4, 0.8] {
-            scene.body.surface.cat(&clip.pose(t), -0.94, opt.orange);
+            scene.body.surface.cat(&clip.pose(t), -0.94, opt.coat);
             let count = scene
                 .body
                 .surface
@@ -410,7 +423,7 @@ unsafe fn run(test: bool) -> Result<()> {
                 };
                 if action != 0 {
                     match action {
-                        1 | 2 => opt.orange = action == 2,
+                        100..=107 => opt.coat = COATS[action as usize - 100],
                         55 | 78 | 116 => opt.size = action,
                         3 => opt.paused = !opt.paused,
                         5 => opt.keys = !opt.keys,
@@ -469,7 +482,7 @@ unsafe fn run(test: bool) -> Result<()> {
                     scene.event(m, d, pt)
                 }
                 scene.frame(p, gap.clamp(0.001, 0.05), &opt, true)?;
-                guard.apply(Some(scene.cat.held()))?;
+                guard.apply(if scene.cat.held() { None } else { Some(false) })?;
                 frames += 1;
                 worst = worst.max(gap);
                 let secs = (now - start).as_secs_f32();
@@ -531,11 +544,18 @@ pub fn run_app() {
 #[test]
 fn preferences_preserve_bubble_toggle() {
     let mut opt = Options::parse("orange\n116");
+    assert_eq!(Options::parse("unknown").coat, Coat::Black);
+    for coat in COATS {
+        let mut selected = Options::parse("");
+        selected.coat = coat;
+        assert_eq!(Options::parse(&selected.encode()).coat, coat);
+    }
     assert!(!opt.keys);
     for enabled in [true, false] {
         opt.keys = enabled;
         let loaded = Options::parse(&opt.encode());
         assert_eq!(loaded.keys, enabled);
-        assert!(loaded.orange && loaded.size == 116);
+        assert_eq!(loaded.coat, Coat::Orange);
+        assert_eq!(loaded.size, 116);
     }
 }

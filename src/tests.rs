@@ -1,4 +1,8 @@
-use crate::{render::*, rig::*};
+use crate::{
+    coat::{Coat, COATS},
+    render::*,
+    rig::*,
+};
 #[test]
 fn contact_sheet() {
     let mut sheet = vec![179u8; 960 * 720 * 3];
@@ -9,7 +13,7 @@ fn contact_sheet() {
         surface.cat(
             &clip.pose(if i == 11 { 0.67 } else { 0.45 }),
             if i < 17 { -0.65 } else { (i - 17) as f32 * 0.6 },
-            i % 2 == 1,
+            COATS[i % COATS.len()],
         );
         if i == 16 {
             let mut ball = Surface::new(160., 1., 34.);
@@ -129,7 +133,7 @@ fn pose_interpolation_and_pixels() {
     }
     let mut s = Surface::new(244., 0.55, 36.);
     for clip in CLIPS {
-        s.cat(&clip.pose(0.45), 0.7, true);
+        s.cat(&clip.pose(0.45), 0.7, Coat::Orange);
         for &p in &s.pixels {
             let [b, g, r, a] = p.to_le_bytes();
             assert!(a >= r.max(b).max(g))

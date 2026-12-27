@@ -137,7 +137,8 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
     id globalMonitor, localMonitor;
     NSRect screen;
     CGFloat density, scale;
-    BOOL orange, paused, supported, hidden;
+    int coat;
+    BOOL paused, supported, hidden;
     bool (*cursorVisible)(void);
     double last, started, worst;
     int frames;
@@ -165,8 +166,11 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
     [self add:menu title:(paused ? @"恢复猫猫光标" : @"暂停并恢复系统指针") tag:3 checked:NO];
     if (!supported) [menu addItemWithTitle:@"此系统保留原指针" action:NULL keyEquivalent:@""];
     [menu addItem:NSMenuItem.separatorItem];
-    [self add:menu title:@"黑猫" tag:1 checked:!orange];
-    [self add:menu title:@"橘猫" tag:2 checked:orange];
+    NSInteger index = 0;
+    for (NSString *label in @[@"黑猫",@"橘猫",@"三花猫",@"布偶猫",@"狸花猫",@"暹罗猫",@"阿比西尼亚猫",@"小蓝咪"]) {
+        [self add:menu title:label tag:100+index checked:coat==index];
+        index++;
+    }
     [menu addItem:NSMenuItem.separatorItem];
     [self add:menu title:@"小" tag:55 checked:lround(scale*100)==55];
     [self add:menu title:@"中" tag:78 checked:lround(scale*100)==78];
@@ -213,21 +217,26 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
     last = now;
     CCLayer cat = {0}, yarn = {0};
     int dragging = cc_tick(scene,cursor.x,cursor.y,NSWidth(screen),NSHeight(screen),dt,
-                           left,orange,&cat,&yarn);
+                           left,coat,&cat,&yarn);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    present(body,cat,screen,density);
-    present(ball,yarn,screen,density);
     if (dragging) {
+        [body orderOut:nil];
+        [ball orderOut:nil];
         if (dot.visible) [dot orderOut:nil];
     } else {
+        present(body,cat,screen,density);
+        present(ball,yarn,screen,density);
         [dot setFrameOrigin:NSMakePoint(p.x-12,p.y-12)];
         if (!dot.visible) [dot orderFrontRegardless];
     }
     [CATransaction commit];
-    if (hidden && cursorVisible && cursorVisible() && CGDisplayShowCursor(CGMainDisplayID())==kCGErrorSuccess)
+    if (dragging) {
+        if (hidden && CGDisplayShowCursor(CGMainDisplayID())==kCGErrorSuccess) hidden = NO;
+    } else if (hidden && cursorVisible && cursorVisible() && CGDisplayShowCursor(CGMainDisplayID())==kCGErrorSuccess) {
         hidden = NO;
-    if (supported && !hidden) {
+    }
+    if (supported && !dragging && !hidden) {
         hidden = CGDisplayHideCursor(CGMainDisplayID())==kCGErrorSuccess;
         if (!hidden) { supported = NO; [self menu]; }
     }
@@ -255,9 +264,9 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
         [NSUserDefaults.standardUserDefaults setBool:showKeys forKey:@"showKeys"];
     }
     if (tag == 3) paused = !paused;
-    if (tag == 1 || tag == 2) orange = tag == 2;
+    if (tag >= 100 && tag < 108) coat = (int)tag - 100;
     if (tag == 55 || tag == 78 || tag == 116) scale = tag/100.;
-    [NSUserDefaults.standardUserDefaults setBool:orange forKey:@"orange"];
+    [NSUserDefaults.standardUserDefaults setInteger:coat forKey:@"coat"];
     [NSUserDefaults.standardUserDefaults setDouble:scale forKey:@"scale"];
     [self reset];
     timer.fireDate = paused ? NSDate.distantFuture : NSDate.date;
@@ -289,7 +298,8 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
     supported = allowBackgroundCursor();
     cursorVisible = dlsym(RTLD_DEFAULT,"CGCursorIsVisible");
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    orange = [defaults boolForKey:@"orange"];
+    NSInteger savedCoat = [defaults objectForKey:@"coat"] ? [defaults integerForKey:@"coat"] : [defaults boolForKey:@"orange"];
+    coat = savedCoat >= 0 && savedCoat < 8 ? (int)savedCoat : 0;
     showKeys = [defaults boolForKey:@"showKeys"] && CGPreflightListenEventAccess() && AXIsProcessTrusted();
     scale = [defaults doubleForKey:@"scale"];
     if (scale != 0.55 && scale != 1.16) scale = 0.78;

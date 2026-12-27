@@ -145,9 +145,17 @@ impl Cat {
         self.previewing = true;
     }
     fn start(&mut self, next: Clip, blend: f32) {
+        let gait_phase = self.phase;
+        let keep_gait = matches!(self.clip, Walk | Run) && matches!(next, Walk | Run);
         self.previewing = false;
         self.fade = Some((self.pose.clone(), 0., blend));
-        self.phase = if next == Lie { 0.32 } else { 0. };
+        self.phase = if keep_gait {
+            gait_phase
+        } else if next == Lie {
+            0.32
+        } else {
+            0.
+        };
         self.clip = next;
     }
     pub fn held(&self) -> bool {

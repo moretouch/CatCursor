@@ -1,3 +1,4 @@
+use crate::coat::Coat;
 use crate::rig::*;
 use glam::{vec2, vec3, Mat3, Vec2, Vec3};
 use std::f32::consts::TAU;
@@ -5,8 +6,6 @@ pub const SIN: f32 = 0.3746066;
 pub const COS: f32 = 0.92718387;
 pub const WHITE: u32 = 0xfff6f6f3;
 const GOLD: u32 = 0xffeab73c;
-const INK: u32 = 0xff050505;
-const STRIPE: u32 = 0xffc55f14;
 const PART: [u8; 61] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4,
     4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6, 7, 7, 7, 7, 7, 7, 6, 8, 8, 8, 8, 8, 8, 6,
@@ -118,7 +117,7 @@ impl Surface {
         self.stroke(pts, w, alpha(c, a))
     }
     // Project an ellipsoid and solve its front intersection for each covered pixel.
-    fn solid(&mut self, k: usize, p: Vec3, m: Mat3, orange: bool) {
+    fn solid(&mut self, k: usize, p: Vec3, m: Mat3, coat: Coat) {
         let center = self.origin + p.truncate() * self.scale;
         let (xx, xy, yy) = (m.x_axis.x, m.x_axis.y, m.y_axis.y);
         let inv = 1. / (xx * yy - xy * xy).max(0.000001);
@@ -126,13 +125,7 @@ impl Surface {
         let slope = vec2(yy * tilt.x - xy * tilt.y, xx * tilt.y - xy * tilt.x) * inv;
         let depth = (m.z_axis.z - slope.dot(tilt)).max(0.);
         let (xs, ys) = self.bounds(center, vec2(xx.sqrt(), yy.sqrt()) * self.scale);
-        let color = if !orange {
-            INK
-        } else if matches!(k, 35 | 38 | 41 | 44 | 45) {
-            STRIPE
-        } else {
-            0xffee8e35
-        };
+        let color = coat.fur(k);
         for y in ys {
             let dy = (y as f32 - center.y) / self.scale;
             for x in xs.clone() {
@@ -151,10 +144,10 @@ impl Surface {
             }
         }
     }
-    fn edges(&mut self, orange: bool) {
+    fn edges(&mut self, coat: Coat) {
         let n = self.side;
         let r = (3.1 * self.scale).round() as i32;
-        let rim = if orange { 0xffb4520f } else { 0xff414141 };
+        let rim = coat.rim();
         for i in n..n * (n - 1) {
             let part = self.part[i];
             if part == 255 {
@@ -189,7 +182,7 @@ impl Surface {
             }
         }
     }
-    pub fn cat(&mut self, pose: &Pose, yaw: f32, orange: bool) -> Vec2 {
+    pub fn cat(&mut self, pose: &Pose, yaw: f32, coat: Coat) -> Vec2 {
         self.clear();
         let camera = Mat3::from_cols(Vec3::X, vec3(0., -COS, SIN), vec3(0., SIN, COS))
             * Mat3::from_rotation_y(yaw);
@@ -218,7 +211,7 @@ impl Surface {
         for (k, p) in points.iter().enumerate() {
             if k != 53 && k != 60 {
                 let shape = camera * pose.shape(k) * camera.transpose();
-                self.solid(k, *p, shape, orange);
+                self.solid(k, *p, shape, coat);
                 if k > 0 && PART[k] == PART[k - 1] {
                     let prev = camera * pose.shape(k - 1) * camera.transpose();
                     let steps = if k >= 47 { 6 } else { 3 };
@@ -228,19 +221,51 @@ impl Surface {
                             k,
                             p.lerp(points[k - 1], t),
                             shape * (1. - t) + prev * t,
-                            orange,
+                            coat,
                         )
                     }
                 }
             }
         }
-        if orange {
-            self.stripes(&points, camera);
+        if !matches!(coat, Coat::Black | Coat::Orange) {
+            self.markings(&points, camera * pose.axes(), coat);
         }
-        self.edges(orange);
-        self.face(points[HEAD], camera * pose.axes(), f, orange);
+        if let Some(stripe) = coat.stripe() {
+            self.stripes(&points, camera, stripe);
+        }
+        // Head and ears form one silhouette; separate part ids create a false white seam.
+        for part in &mut self.part {
+            if matches!(*part, 7 | 8) {
+                *part = 6;
+            }
+        }
+        self.edges(coat);
+        self.face(points[HEAD], camera * pose.axes(), f, coat);
         self.effects(&points, pose.fx(), yaw);
         points[HEAD].truncate()
+    }
+    // Shade only the frontmost sample, in the moving head and torso frames.
+    fn markings(&mut self, pts: &[Vec3; COUNT], head: Mat3, coat: Coat) {
+        let local = head.inverse();
+        let forward = (pts[5] - pts[0]).normalize_or_zero();
+        let right = (pts[9] - pts[15]).normalize_or_zero();
+        // Screen Y is inverted by the camera.
+        let up = right.cross(forward).normalize_or_zero();
+        let body = Mat3::from_cols(right, up, forward).transpose();
+        for (i, &part) in self.part.iter().enumerate() {
+            if !matches!(part, 0 | 6..=8) {
+                continue;
+            }
+            let xy =
+                (vec2((i % self.side) as f32, (i / self.side) as f32) - self.origin) / self.scale;
+            let p = xy.extend(self.depth[i]);
+            let base = self.pixels[i];
+            self.pixels[i] = if part == 0 {
+                coat.body(body * (p - pts[3]), base)
+            } else {
+                coat.head(local * (p - pts[HEAD]), part != 6, base)
+            };
+        }
     }
     fn visible(&self, p: Vec3, part: u8) -> bool {
         let q = (self.origin + p.truncate() * self.scale).round();
@@ -250,7 +275,7 @@ impl Surface {
         let i = q.y as usize * self.side + q.x as usize;
         self.part[i] == part && self.depth[i] < p.z + 1.8
     }
-    fn stripes(&mut self, pts: &[Vec3; COUNT], camera: Mat3) {
+    fn stripes(&mut self, pts: &[Vec3; COUNT], camera: Mat3, stripe: u32) {
         for k in [1, 3, 5] {
             let mut last = None;
             for j in -20..=20 {
@@ -258,7 +283,7 @@ impl Surface {
                 let p = pts[k] + camera * vec3(t.sin(), t.cos(), 0.) * 15.;
                 if self.visible(p, 0) {
                     if let Some(a) = last {
-                        self.line(a, p.truncate(), 3.3 - t.abs() * 1.6, STRIPE)
+                        self.line(a, p.truncate(), 3.3 - t.abs() * 1.6, stripe)
                     }
                     last = Some(p.truncate())
                 } else {
@@ -267,7 +292,7 @@ impl Surface {
             }
         }
     }
-    fn face(&mut self, h: Vec3, m: Mat3, f: &[f32], orange: bool) {
+    fn face(&mut self, h: Vec3, m: Mat3, f: &[f32], coat: Coat) {
         let radii = vec3(26., 20., 21.5);
         let project = |az: f32, el: f32, x: f32, y: f32| {
             let d = vec3(az.sin() * el.cos(), el.sin(), az.cos() * el.cos());
@@ -277,7 +302,7 @@ impl Surface {
             let a = d / (d / radii).length() + x * u + y * v;
             h + m * (a / (a / radii).length())
         };
-        if orange {
+        if let Some(stripe) = coat.stripe() {
             for side in [-1., 0., 1.] {
                 let mut last = None;
                 for i in 0..=40 {
@@ -287,7 +312,7 @@ impl Surface {
                     let p = h + m * (radii * vec3(a.sin(), a.cos() * b.sin(), a.cos() * b.cos()));
                     if self.visible(p, 6) {
                         if let Some(q) = last {
-                            self.line(q, p.truncate(), 2.5, STRIPE)
+                            self.line(q, p.truncate(), 2.5, stripe)
                         }
                         last = Some(p.truncate())
                     } else {
@@ -300,7 +325,7 @@ impl Surface {
                             let t = j as f32 / 12.;
                             let p = project(side * (1. + t * 0.56), el - t * 0.32, 0., 0.);
                             if self.visible(p, 6) {
-                                self.dot(p.truncate(), 1.3 - t * 0.7, STRIPE)
+                                self.dot(p.truncate(), 1.3 - t * 0.7, stripe)
                             }
                         }
                     }
@@ -315,12 +340,10 @@ impl Surface {
             }
             let closed = f[0] < 0.35 || f[3] > 0.5;
             let dizzy = f[4] > 0.5;
-            let c = if !orange {
-                GOLD
-            } else if closed || dizzy {
+            let c = if (closed || dizzy) && coat != Coat::Black {
                 0xff4a1f06
             } else {
-                0xfffff3d6
+                coat.eyes()
             };
             let mut last = None;
             for j in 0..=48 {
@@ -337,7 +360,7 @@ impl Surface {
                     eye(5.6 * a.cos(), 5.6 * a.sin() * f[0])
                 };
                 if self.visible(p, 6) {
-                    if orange && !closed && !dizzy {
+                    if coat != Coat::Black && !closed && !dizzy {
                         self.line(center.truncate(), p.truncate(), 1., 0xff1d0d04)
                     }
                     if let Some(q) = last {

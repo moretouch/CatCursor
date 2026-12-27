@@ -372,7 +372,7 @@ mod tests {
             let head = surface.cat(
                 &crate::rig::Clip::Idle.pose(0.3),
                 if i == 2 { 2.6 } else { -0.45 },
-                i == 1,
+                crate::coat::COATS[i],
             );
             if i == 0 {
                 for k in ["S", "H", "U", "R", "U"] {

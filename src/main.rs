@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod cat;
+mod coat;
 mod focus;
 #[cfg(target_os = "macos")]
 mod macos;

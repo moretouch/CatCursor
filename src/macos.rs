@@ -112,7 +112,7 @@ pub extern "C" fn cc_tick(
     height: f32,
     dt: f32,
     left: i32,
-    orange: i32,
+    coat: i32,
     body: &mut Frame,
     ball: &mut Frame,
 ) -> i32 {
@@ -128,7 +128,14 @@ pub extern "C" fn cc_tick(
     s.cat.password = s.thought.as_mut().and_then(|t| t.tick(s.scale, dt));
     s.cat
         .update(cursor, vec2(width, height) / s.scale, dt.clamp(0.001, 0.05));
-    let head = s.body.surface.cat(&s.cat.pose, s.cat.yaw, orange != 0);
+    let head = s.body.surface.cat(
+        &s.cat.pose,
+        s.cat.yaw,
+        crate::coat::COATS
+            .get(coat as usize)
+            .copied()
+            .unwrap_or(crate::coat::Coat::Black),
+    );
     if let Some(t) = &s.thought {
         t.draw(
             &mut s.body.surface,
@@ -137,16 +144,23 @@ pub extern "C" fn cc_tick(
             vec2(width, height) / s.scale,
         );
     }
-    *body = s.body.resolve(screen(s.cat.pos) * s.scale, s.density, 255);
+    let dragging = s.cat.held();
+    *body = s.body.resolve(
+        screen(s.cat.pos) * s.scale,
+        s.density,
+        if dragging { 0 } else { 255 },
+    );
     if let Some(yarn) = &s.cat.yarn {
         yarn.draw(&mut s.ball.surface);
-        *ball = s
-            .ball
-            .resolve(screen(yarn.pos) * s.scale, s.density, yarn.opacity());
+        *ball = s.ball.resolve(
+            screen(yarn.pos) * s.scale,
+            s.density,
+            if dragging { 0 } else { yarn.opacity() },
+        );
     } else {
         ball.pixels = std::ptr::null();
     }
-    i32::from(s.cat.held())
+    i32::from(dragging)
 }
 
 #[cfg(test)]
