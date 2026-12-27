@@ -29,7 +29,7 @@
 ## 自动发布
 
 - 推送 `v*` 标签会自动创建 GitHub Release。Windows 和 macOS 分别构建并上传；某一平台失败不会阻止另一平台发布成功的文件。
-- Windows 提供便携 EXE、ZIP 和「安装版」安装程序；macOS 提供 Universal ZIP 与 SHA-256 校验文件。
+- Windows 提供便携 EXE、ZIP 和安装程序（文件名以 `-Setup.exe` 结尾）；macOS 提供 Universal ZIP 与 SHA-256 校验文件。
 
 ## macOS 远程构建
 

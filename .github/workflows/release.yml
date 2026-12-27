@@ -61,7 +61,7 @@ jobs:
           if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
           & $iscc "/DAppVersion=$version" 'packaging\windows.iss'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          gh release upload $version "dist/CatCursor-$version-Windows-x64-安装版.exe" --clobber
+          gh release upload $version "dist/CatCursor-$version-Windows-x64-Setup.exe" --clobber
 
   macos:
     needs: release
