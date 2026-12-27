@@ -1,8 +1,6 @@
-name: macOS Universal
+name: macOS Universal (manual)
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*']
 permissions:
   contents: read
 jobs:

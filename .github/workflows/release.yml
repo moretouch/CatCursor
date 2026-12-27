@@ -1,0 +1,82 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create release if needed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists"
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+          fi
+
+  windows:
+    needs: release
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - name: Prepare Rust target
+        run: rustup target add x86_64-pc-windows-msvc
+      - name: Test
+        run: cargo test --locked --release
+      - name: Build Windows release
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - name: Package portable and installer builds
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME
+          $releaseDir = Join-Path $env:GITHUB_WORKSPACE 'dist'
+          New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'target\x86_64-pc-windows-msvc\release\CatCursor.exe'
+          $portableExe = Join-Path $releaseDir "CatCursor-$version-Windows-x64.exe"
+          $portableZip = Join-Path $releaseDir "CatCursor-$version-Windows-x64.zip"
+          Copy-Item -LiteralPath $exe -Destination $portableExe
+          Compress-Archive -LiteralPath @($exe, (Join-Path $env:GITHUB_WORKSPACE 'LICENSE')) -DestinationPath $portableZip -Force
+          iscc.exe "/DAppVersion=$version" 'packaging\windows.iss'
+      - name: Upload Windows assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME
+          gh release upload $version "dist/CatCursor-$version-Windows-x64.exe" "dist/CatCursor-$version-Windows-x64.zip" "dist/CatCursor-$version-Windows-x64-安装版.exe" --clobber
+
+  macos:
+    needs: release
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - uses: actions/checkout@v6
+      - name: Prepare Rust targets
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup override set stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Test
+        run: cargo test --locked --release
+      - name: Build macOS Universal app
+        run: bash macos/package.sh
+      - name: Name release assets
+        shell: bash
+        run: |
+          version="$GITHUB_REF_NAME"
+          zip="dist/CatCursor-$version-macOS-universal.zip"
+          mv dist/CatCursor-macOS-universal.zip "$zip"
+          shasum -a 256 "$zip" > "$zip.sha256"
+      - name: Upload macOS assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$GITHUB_REF_NAME"
+          gh release upload "$version" "dist/CatCursor-$version-macOS-universal.zip" "dist/CatCursor-$version-macOS-universal.zip.sha256" --clobber

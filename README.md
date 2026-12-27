@@ -20,10 +20,15 @@
 
 **macOS**：暂停或退出时恢复系统指针。和参考版相同，后台隐藏指针依赖可选的非公开系统接口；如不可用，菜单会提示保留原指针，红点和系统指针可能同时显示。打包脚本仅进行临时签名，未进行 Developer ID 签名或 Apple 公证。
 
+## 自动发布
+
+- 推送 `v*` 标签会自动创建 GitHub Release。Windows 和 macOS 分别构建并上传；某一平台失败不会阻止另一平台发布成功的文件。
+- Windows 提供便携 EXE、ZIP 和「安装版」安装程序；macOS 提供 Universal ZIP 与 SHA-256 校验文件。
+
 ## macOS 远程构建
 
-- GitHub Actions：将 `.github/workflows/macos.yml` 放在仓库默认分支，手动运行 **macOS Universal**，或推送 `v*` 标签。下载工作流产物内的 `CatCursor-macOS-universal.zip`。工作流会执行 Rust 测试、合并两种架构并检查临时签名。不自动发布版本。当前 github Mac action 设备不足，可能要等待很久或者超时。
-- 其他 CI：在带有 Xcode 15+、Rust stable 和 rustup 的 macOS 构建节点执行下列脚本。无需在 Windows 主机上交叉编译。
+- GitHub Actions：在默认分支手动运行 **macOS Universal (manual)** 可单独构建并下载工作流产物。
+- 其他 CI 可在 Xcode 15+ 与 Rust stable 环境运行以下命令：
 
 ```bash
 export MACOSX_DEPLOYMENT_TARGET=14.0
@@ -32,7 +37,7 @@ cargo test --locked --release
 bash macos/package.sh
 ```
 
-保存 `dist/CatCursor-macOS-universal.zip` 和同名 `.sha256` 文件。构建完成后需在 Mac 上实际检查菜单栏、跨屏缩放、鼠标穿透、拖动及暂停恢复；Rust 测试不启动桌面应用。
+保存 `dist/CatCursor-macOS-universal.zip` 及同名 `.sha256` 文件。
 
 ## Windows 构建与验证
 

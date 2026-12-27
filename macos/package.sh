@@ -14,7 +14,7 @@ for arch in aarch64 x86_64; do
 done
 exe="$app/Contents/MacOS/CatCursor"
 lipo -create target/{aarch64,x86_64}-apple-darwin/release/CatCursor -output "$exe"
-lipo -verify_arch arm64 x86_64 "$exe"
+lipo "$exe" -verify_arch arm64 x86_64
 cp macos/Info.plist "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 cp LICENSE "$app/Contents/Resources/"
