@@ -9,6 +9,8 @@ use crate::{
 use glam::{vec2, vec3, Vec2};
 use std::collections::VecDeque;
 const REACH: f32 = 41.8;
+const SLEEP_WAKE_DISTANCE: f32 = 28.;
+const SLEEP_WAKE_SPEED: f32 = 100.;
 fn forward(a: f32) -> Vec2 {
     vec2(a.sin(), a.cos())
 }
@@ -268,10 +270,16 @@ impl Cat {
         let delta = cursor - self.prev;
         self.prev = cursor;
         self.velocity = self.velocity.lerp(delta / dt, 1. - (-dt / 0.05).exp());
+        let speed = self.velocity.length();
         self.cool -= dt;
         self.rest += dt;
         let moved = self.anchor.distance(cursor);
-        if moved > 5. || held {
+        let intentional_wake = if self.clip == Sleep {
+            moved > SLEEP_WAKE_DISTANCE && speed > SLEEP_WAKE_SPEED
+        } else {
+            moved > 5.
+        };
+        if intentional_wake || held {
             self.rest = 0.;
             self.anchor = cursor;
         }
@@ -284,7 +292,6 @@ impl Cat {
         let target = plane(cursor + vec2(0., if held { 17. * COS } else { 0. }));
         let gap = target - self.pos;
         let distance = gap.length();
-        let speed = self.velocity.length();
         match self.clip {
             Spin | Purr | Meow | Wake => {
                 self.rest = 0.;
