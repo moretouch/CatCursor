@@ -315,7 +315,7 @@ static void present(NSPanel *panel, CCLayer f, NSRect screen, CGFloat density) {
         [weakSelf input:e]; return e;
     }];
     [self tick:nil];
-    timer = [NSTimer timerWithTimeInterval:1./120. target:self selector:@selector(tick:) userInfo:nil repeats:YES];
+    timer = [NSTimer timerWithTimeInterval:1./60. target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
 }
 - (void)applicationWillTerminate:(NSNotification *)note {

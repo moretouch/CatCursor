@@ -88,6 +88,20 @@ impl Pose {
     pub fn axes(&self) -> Mat3 {
         Mat3::from_cols_slice(&self.0[COUNT * 9..])
     }
+    // Keep the ears, markings and face attached as the head turns.
+    pub fn turn_head(&mut self, yaw: f32, tilt: f32) {
+        let rot = Mat3::from_rotation_y(yaw) * Mat3::from_rotation_z(tilt);
+        let pivot = self.center(HEAD);
+        for k in HEAD..COUNT {
+            self.set(k, pivot + rot * (self.center(k) - pivot));
+            let m = rot * self.shape(k) * rot.transpose();
+            self.0[k * 9 + 3..k * 9 + 9].copy_from_slice(&[
+                m.x_axis.x, m.x_axis.y, m.x_axis.z, m.y_axis.y, m.y_axis.z, m.z_axis.z,
+            ]);
+        }
+        let axes = rot * self.axes();
+        self.0[COUNT * 9..COUNT * 9 + 9].copy_from_slice(&axes.to_cols_array());
+    }
     pub fn look(&mut self, x: f32, y: f32) {
         for (index, delta) in [(10, x), (11, y)] {
             let v = &mut self.0[COUNT * 9 + index];

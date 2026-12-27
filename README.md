@@ -14,6 +14,7 @@
 - 开启气泡时，系统报告密码框获得焦点后，猫咪会背向输入位置，距离过近时走远。气泡改为独立循环的问号动画，不反映密码长度。无法确认焦点时不显示按键。自绘控件、远程桌面等可能未正确标记密码框，**输入敏感信息前仍建议关闭按键气泡**。
 - 按键气泡首次启动默认关闭，之后会记住上次的开关状态。macOS 权限不足时不会自动开启。启用且未暂停时，短暂在内存中处理按键状态，气泡关闭后清空序列，不写盘、不上传。仅查询控件属性和位置，不读取输入框内容。
 - 悬停查看近期帧率和最长帧间隔。Windows 还支持双击托盘暂停或恢复。macOS 设置通过 `NSUserDefaults` 保存；Windows 设置保存在 `%LOCALAPPDATA%\CatCursor\preferences.txt`，与参考版共用。鼠标事件只在本机内存中处理。
+- 拖动文本时，猫咪会增加一定透明，减少遮挡文字。丢出毛球，小猫会跟随毛球继续奔跑。
 
 **Windows**：程序会临时将当前会话中的常用系统指针替换为红点指针，不写入系统指针方案。暂停或退出时重新加载原方案。第二个 CatCursor 进程用于主进程意外退出时恢复指针。如果两个进程都被强制结束，请在 EXE 所在目录执行 `./CatCursor.exe --restore`，或在 `main.cpl` 的指针选项卡重新应用原方案。自绘指针、独占全屏或安全桌面的表现可能不同。
 
@@ -21,7 +22,7 @@
 
 ## macOS 远程构建
 
-- GitHub Actions：将 `.github/workflows/macos.yml` 放在仓库默认分支，手动运行 **macOS Universal**，或推送 `v*` 标签。下载工作流产物内的 `CatCursor-macOS-universal.zip`。工作流会执行 Rust 测试、合并两种架构并检查临时签名。不自动发布版本。
+- GitHub Actions：将 `.github/workflows/macos.yml` 放在仓库默认分支，手动运行 **macOS Universal**，或推送 `v*` 标签。下载工作流产物内的 `CatCursor-macOS-universal.zip`。工作流会执行 Rust 测试、合并两种架构并检查临时签名。不自动发布版本。当前 github Mac action 设备不足，可能要等待很久或者超时。
 - 其他 CI：在带有 Xcode 15+、Rust stable 和 rustup 的 macOS 构建节点执行下列脚本。无需在 Windows 主机上交叉编译。
 
 ```bash
@@ -49,9 +50,8 @@ cargo clippy --all-targets -- -D warnings
 ## 实现与素材来源
 
 - `src/macos.rs`、`macos/AppKit.m`：Rust 场景与原生 AppKit 桥接层，使用独立的猫、毛线球和红点透明面板。
-- `src/windows.rs`、`src/native.rs`：原生 Win32 消息循环、系统托盘、鼠标钩子、DPI、透明分层窗口及恢复进程。目标更新率 120 Hz，实际帧率取决于硬件、缩放和负载。
+- `src/windows.rs`、`src/native.rs`：原生 Win32 消息循环、系统托盘、鼠标钩子、DPI、透明分层窗口及恢复进程。目标更新率 60 Hz，Windows 小猫睡着时降至 24 FPS。macOS 目前固定为 60 FPS。实际帧率取决于硬件、缩放和负载。
 - `src/cat.rs`、`src/yarn.rs`：动作切换和混合、往复手势识别、拍击落点、毛线球旋转、惯性、边缘碰撞和线尾约束。
 - `src/rig.rs`、`src/render.rs`：运行时插值、三维旋转、22° 正交投影、深度遮挡、贴纸描边、毛色、表情、阴影与粒子。CPU 超采样后直接写入预乘 BGRA 位图。渲染器和行为控制器是重写实现，描边、动作衔接和部分特效与原版存在差异。
-- `assets/AppIcon.ico` 和 `assets/AppIcon.png` 来自 `CatCursor-main/Assets`。`assets/rig.bin` 是从所提供的 MIT 版 `Resources/cat.js` 离线提取的模型数据，不是脚本或视频。取 `CatClips` 的 16 段动作和 `stretchAt(t, 17 × 1.45)` 拖拽姿态，按 `ceil(时长 × 60)` 等分并保留两端点，记录相机投影前经地面压缩的椭球。片段顺序及偏移见 `rig.rs`。共 2167 帧，每帧 579 个小端 f32：61 组 `(x,y,z,xx,xy,xz,yy,yz,zz)`，头部三轴 9 个分量，眼睛 6、嘴巴 1、加载指示 2、阴影 2、特效 10。构建和运行不读取 `CatCursor-main`。
+- `assets/AppIcon.ico` 和 `assets/AppIcon.png` 来自 `SpaceX-Vision/CatCursor`。`assets/rig.bin` 是从所提供的 MIT 版 `Resources/cat.js` 离线提取的模型数据，不是脚本或视频。取 `CatClips` 的 16 段动作和 `stretchAt(t, 17 × 1.45)` 拖拽姿态，按 `ceil(时长 × 60)` 等分并保留两端点，记录相机投影前经地面压缩的椭球。片段顺序及偏移见 `rig.rs`。共 2167 帧，每帧 579 个小端 f32：61 组 `(x,y,z,xx,xy,xz,yy,yz,zz)`，头部三轴 9 个分量，眼睛 6、嘴巴 1、加载指示 2、阴影 2、特效 10。构建和运行不读取 `CatCursor-main`。
 
-原作及素材许可见 `LICENSE`。

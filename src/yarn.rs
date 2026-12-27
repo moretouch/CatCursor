@@ -31,6 +31,9 @@ impl Yarn {
             held: true,
         }
     }
+    pub fn speed(&self) -> f32 {
+        self.velocity.length()
+    }
     pub fn drop_ball(&mut self) {
         if !self.held {
             return;

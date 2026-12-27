@@ -404,7 +404,7 @@ unsafe fn run(test: bool) -> Result<()> {
     let mut start = last;
     let mut frames = 0;
     let mut worst = 0f32;
-    let period = Duration::from_secs_f64(1. / 120.);
+
     let mut next = last;
     loop {
         let mut msg: MSG = zeroed();
@@ -457,6 +457,8 @@ unsafe fn run(test: bool) -> Result<()> {
             next = if opt.paused {
                 now + Duration::from_millis(250)
             } else {
+                let sleeping = scene.as_ref().is_some_and(|s| s.cat.clip == Sleep);
+                let period = Duration::from_secs_f64(1. / if sleeping { 24. } else { 60. });
                 (next + period).max(now)
             };
             let gap = (now - last).as_secs_f32();

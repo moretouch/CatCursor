@@ -58,7 +58,9 @@ fn rest_wake_and_chase() {
     let far = HOME + vec2(600., 0.);
     hold(&mut c, far, 1);
     assert_eq!(c.clip, Wake);
-    hold(&mut c, far, 34);
+    hold(&mut c, far, 90);
+    assert_eq!(c.clip, Wake);
+    hold(&mut c, far, 6);
     assert_eq!(c.clip, Run);
     hold(&mut c, far, 90);
     assert_eq!(c.clip, Idle);
@@ -98,6 +100,24 @@ fn shake_gestures() {
         }
         assert_eq!(c.clip, action);
     }
+}
+#[test]
+fn fast_throw_chase_brakes_and_returns() {
+    let mut cat = Cat::new(HOME);
+    cat.drag(HOME);
+    for i in 1..=18 {
+        cat.update(HOME + vec2(i as f32 * 10., 0.), SIZE, DT);
+    }
+    cat.release();
+    let thrown = cat.pos;
+    for _ in 0..100 {
+        cat.update(HOME + vec2(180., 0.), SIZE, DT);
+    }
+    assert_ne!(cat.pos, thrown);
+    for _ in 0..360 {
+        cat.update(HOME + vec2(180., 0.), SIZE, DT);
+    }
+    assert!(cat.pos.distance(crate::yarn::plane(HOME + vec2(180., 0.))) < 180.);
 }
 #[test]
 fn yarn_rolls_then_fades() {

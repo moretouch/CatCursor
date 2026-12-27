@@ -85,7 +85,16 @@ impl Shake {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Chase {
+    Pursue,
+    Brake(f32),
+    LookBack(f32),
+    Return(f32),
+}
+
 pub struct Cat {
+    chase: Option<Chase>,
     pub pos: Vec2,
     pub yaw: f32,
     pub password: Option<(Vec2, Vec2)>,
@@ -114,6 +123,7 @@ impl Cat {
     pub fn new(cursor: Vec2) -> Self {
         let yaw = -0.94;
         Self {
+            chase: None,
             pos: plane(cursor) - forward(yaw) * REACH,
             yaw,
             password: None,
@@ -144,6 +154,7 @@ impl Cat {
         }
     }
     pub fn preview(&mut self, clip: Clip) {
+        self.chase = None;
         self.clip = clip;
         self.phase = 0.;
         self.previewing = true;
@@ -172,6 +183,7 @@ impl Cat {
         (opacity as f32 * (1. - 0.5 * self.drag_fade)).round() as u8
     }
     pub fn drag(&mut self, cursor: Vec2) {
+        self.chase = None;
         self.yarn = Some(Yarn::new(cursor));
         self.queue.clear();
         if self.clip != Spin {
@@ -180,6 +192,10 @@ impl Cat {
     }
     pub fn release(&mut self) {
         if let Some(y) = &mut self.yarn {
+            if y.held && y.speed() >= 700. && self.clip != Spin {
+                self.chase = Some(Chase::Pursue);
+                self.grip = 0.;
+            }
             y.drop_ball()
         }
     }
@@ -187,6 +203,7 @@ impl Cat {
         if self.held() || self.clip == Spin {
             return;
         }
+        self.chase = None;
         self.rest = 0.;
         if matches!(self.clip, Left | Right | Both) {
             if self.queue.len() < 3 {
@@ -200,6 +217,7 @@ impl Cat {
         if self.held() || matches!(self.clip, Spin | Left | Right | Both) || d == 0. {
             return;
         }
+        self.chase = None;
         if self.clip != Roll {
             self.start(Roll, 0.15);
             self.cycles = 0.;
@@ -242,6 +260,96 @@ impl Cat {
         let away = plane(dest - center);
         Some((plane(dest), away.x.atan2(away.y)))
     }
+    fn blended_pose(&mut self, dt: f32) -> Pose {
+        self.phase = self.phase.rem_euclid(1.);
+        let mut pose = self.clip.pose(self.phase);
+        if let Some((prev, time, dur)) = &mut self.fade {
+            *time += dt;
+            pose.blend(prev, 1. - ease(*time / *dur));
+            if time >= dur {
+                self.fade = None
+            }
+        }
+        pose
+    }
+    fn follow_throw(&mut self, state: Chase, cursor: Vec2, dt: f32) {
+        self.rest = 0.;
+        self.anchor = cursor;
+        self.shake = Shake {
+            origin: cursor,
+            prev: cursor,
+            ..Shake::default()
+        };
+        let home = plane(cursor) - self.pos;
+        let mut tilt = 0.;
+        let mut glance = 0.;
+        let (clip, rate) = match state {
+            Chase::Pursue => {
+                let ball = self.yarn.as_ref().expect("pursuit ends when yarn fades");
+                let gap = ball.pos - self.pos;
+                let turn = wrap(gap.x.atan2(gap.y) - self.yaw);
+                self.yaw += turn.clamp(-12. * dt, 12. * dt);
+                let speed = ((gap.length() - REACH).max(0.) * 12.).min(1450.);
+                self.pos += gap.normalize_or_zero() * speed * dt;
+                (Run, (speed / 110.).clamp(2., 4.6))
+            }
+            Chase::Brake(t) => {
+                let remaining = 1. - ease(t / 0.38);
+                self.pos += forward(self.yaw) * (150. * remaining * dt);
+                self.chase = Some(if t + dt >= 0.38 {
+                    Chase::LookBack(0.)
+                } else {
+                    Chase::Brake(t + dt)
+                });
+                (Walk, 0.7 + 2.5 * remaining)
+            }
+            Chase::LookBack(t) => {
+                // Eyes lead the head, then the body pivots in place.
+                let turn = wrap(home.x.atan2(home.y) - self.yaw);
+                let peek = ease(t / 0.23) * (1. - ease((t - 0.45) / 0.32));
+                glance = turn.clamp(-1., 1.) * peek;
+                tilt = 0.24 * peek;
+                let step = 7. * dt * ease((t - 0.28) / 0.22);
+                self.yaw += turn.clamp(-step, step);
+                if t + dt >= 0.87 {
+                    self.chase = Some(Chase::Return(0.));
+                } else {
+                    self.chase = Some(Chase::LookBack(t + dt));
+                }
+                (Idle, 1. / Idle.seconds())
+            }
+            Chase::Return(current_speed) => {
+                let turn = wrap(home.x.atan2(home.y) - self.yaw);
+                self.yaw += turn.clamp(-9. * dt, 9. * dt);
+                let distance = home.length() - REACH;
+                let wanted_speed = (distance * 8.).clamp(0., 440.);
+                let acceleration = if wanted_speed < current_speed {
+                    760.
+                } else {
+                    520.
+                };
+                let speed = current_speed
+                    + (wanted_speed - current_speed).clamp(-acceleration * dt, acceleration * dt);
+                let speed = speed * turn.cos().max(0.);
+                self.pos += forward(self.yaw) * speed * dt;
+                if distance < 2. {
+                    self.chase = None;
+                } else {
+                    self.chase = Some(Chase::Return(speed));
+                }
+                (Walk, (speed / 75.).clamp(1., 4.6))
+            }
+        };
+        if self.clip != clip {
+            self.start(clip, 0.14);
+        }
+        self.phase += rate * dt;
+        self.pose = self.blended_pose(dt);
+        if tilt > 0. {
+            self.pose.look(glance, 0.);
+            self.pose.turn_head(glance * 0.55, tilt);
+        }
+    }
     pub fn update(&mut self, cursor: Vec2, size: Vec2, dt: f32) {
         if self.previewing {
             self.phase += dt / self.clip.seconds();
@@ -261,6 +369,7 @@ impl Cat {
             self.retreat(cursor, size)
         };
         if privacy.is_some() {
+            self.chase = None;
             self.rest = 0.;
             if !matches!(self.clip, Idle | Walk | Run) {
                 self.queue.clear();
@@ -272,6 +381,17 @@ impl Cat {
         self.velocity = self.velocity.lerp(delta / dt, 1. - (-dt / 0.05).exp());
         let speed = self.velocity.length();
         self.cool -= dt;
+        if let Some(state) = self.chase {
+            if let Some(y) = &mut self.yarn {
+                y.update(dt, cursor, size);
+                if y.opacity() == 0 {
+                    self.yarn = None;
+                    self.chase = Some(Chase::Brake(0.));
+                }
+            }
+            self.follow_throw(self.chase.unwrap_or(state), cursor, dt);
+            return;
+        }
         self.rest += dt;
         let moved = self.anchor.distance(cursor);
         let intentional_wake = if self.clip == Sleep {
@@ -408,15 +528,7 @@ impl Cat {
                     * (1. - (-dt / tau).exp());
             }
         }
-        self.phase = self.phase.rem_euclid(1.);
-        let mut pose = self.clip.pose(self.phase);
-        if let Some((prev, time, dur)) = &mut self.fade {
-            *time += dt;
-            pose.blend(prev, 1. - ease(*time / *dur));
-            if time >= dur {
-                self.fade = None
-            }
-        }
+        let mut pose = self.blended_pose(dt);
         let reach = self.pos + REACH * forward(self.yaw);
         let offset = (target - reach).clamp_length_max(26.);
         self.grip += ((if held && distance < REACH + 34. && self.clip != Spin {
